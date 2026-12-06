@@ -12,8 +12,8 @@ jobs:
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
       - name: Build
-        run: cmake --build build --config Release --target Gravitacija_VST3
+        run: cmake --build build --config Release --target Astraeon_VST3
       - uses: actions/upload-artifact@v4
         with:
-          name: Gravitacija-VST3-${{ matrix.os }}
-          path: build/Gravitacija_artefacts/**/VST3/*.vst3
+          name: Astraeon-VST3-${{ matrix.os }}
+          path: build/Astraeon_artefacts/**/VST3/*.vst3
