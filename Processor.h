@@ -17,7 +17,7 @@ public:
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
-    const juce::String getName() const override { return "Gravitacija"; }
+    const juce::String getName() const override { return "Astraeon"; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
@@ -31,17 +31,28 @@ public:
     void setStateInformation (const void*, int) override;
 
     void setPreset (int index);
+    bool loadSampleFile (const juce::File& file, juce::String& error);
+    const SampleData* getCurrentSample() const { return sampleData.load (std::memory_order_acquire); }
 
     juce::AudioProcessorValueTreeState apvts;
     SharedViz viz;
     std::atomic<int> currentPreset { 0 };
 
 private:
+    juce::AudioFormatManager audioFormats;
+    juce::CriticalSection sampleStateLock;
+    std::vector<std::unique_ptr<SampleData>> loadedSamples;
+    size_t retainedSampleBytes = 0;
+    std::atomic<const SampleData*> sampleData { nullptr };
+    juce::String samplePath;
     juce::Synthesiser synth;
     std::atomic<float> wheel { 0.f }, bend { 0.f };
     juce::dsp::Chorus<float> chorus;
+    juce::dsp::Phaser<float> phaser;
+    bool phaserActive = false;
     juce::Reverb reverb;
     std::vector<float> dly[2];
+    float distToneState[2] { 0.f, 0.f };
     int wp = 0, maxBlock = 512;
     double sr = 44100.0;
     const std::atomic<float>* raw[P_COUNT];

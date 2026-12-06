@@ -3,12 +3,13 @@
 
 // ---------------------------------------------------------------- modulation
 enum ModSrc { SRC_NONE = 0, SRC_LFO1, SRC_LFO2, SRC_ENV2, SRC_VEL, SRC_KEY, SRC_WHEEL,
-              SRC_MAC1, SRC_MAC2, SRC_MAC3, SRC_MAC4, SRC_GRAV, SRC_RAND, SRC_COUNT };
+              SRC_MAC1, SRC_MAC2, SRC_MAC3, SRC_MAC4, SRC_GRAV, SRC_RAND, SRC_LFO3, SRC_COUNT };
 enum ModDst { DST_NONE = 0, DST_CUTOFF, DST_RES, DST_WTPOS, DST_WARP, DST_PITCH, DST_DETUNE,
-              DST_GPULL, DST_GCHAOS, DST_GBRIGHT, DST_ALEVEL, DST_BLEVEL, DST_DRIVE, DST_VOL, DST_COUNT };
+              DST_GPULL, DST_GCHAOS, DST_GBRIGHT, DST_ALEVEL, DST_BLEVEL, DST_DRIVE, DST_VOL,
+              DST_AOCT, DST_BOCT, DST_SPREAD, DST_SWIRL, DST_SUB, DST_NOISE, DST_COUNT };
 
-#define SRC_NAMES "None|LFO 1|LFO 2|Mod Env|Velocity|Key|Mod Wheel|Macro 1|Macro 2|Macro 3|Macro 4|Gravity|Random"
-#define DST_NAMES "None|Cutoff|Resonance|WT Position|WT Warp|Pitch|Uni Detune|Gravity Pull|Gravity Chaos|Gravity Bright|Osc A Level|Osc B Level|Drive|Volume"
+#define SRC_NAMES "None|LFO 1|LFO 2|Mod Env|Velocity|Key|Mod Wheel|Macro 1|Macro 2|Macro 3|Macro 4|Gravity|Random|LFO 3"
+#define DST_NAMES "None|Cutoff|Resonance|WT Position|WT Warp|Pitch|Uni Detune|Gravity Pull|Gravity Chaos|Gravity Bright|Osc A Level|Osc B Level|Drive|Volume|Osc A Oct|Osc B Oct|Spread|Swirl|Sub Level|Noise Level"
 
 // ---------------------------------------------------------------- parameters
 enum Prm {
@@ -21,7 +22,12 @@ enum Prm {
     MS1_SRC, MS1_DST, MS1_AMT, MS2_SRC, MS2_DST, MS2_AMT, MS3_SRC, MS3_DST, MS3_AMT,
     MS4_SRC, MS4_DST, MS4_AMT, MS5_SRC, MS5_DST, MS5_AMT, MS6_SRC, MS6_DST, MS6_AMT,
     MS7_SRC, MS7_DST, MS7_AMT, MS8_SRC, MS8_DST, MS8_AMT,
+    MS9_SRC, MS9_DST, MS9_AMT, MS10_SRC, MS10_DST, MS10_AMT, MS11_SRC, MS11_DST, MS11_AMT,
+    MS12_SRC, MS12_DST, MS12_AMT,
     CH_MIX, CH_RATE, CH_DEPTH, DL_TIME, DL_FB, DL_MIX, RV_SIZE, RV_DAMP, RV_MIX, M_VOL,
+    FX_DIST_DRIVE, FX_DIST_TONE, FX_DIST_MIX, FX_PH_RATE, FX_PH_DEPTH, FX_PH_MIX, FX_WIDTH,
+    FX_CHAIN, L3_RATE, L3_SHAPE,
+    A_MODE, GR_SIZE, GR_DENSITY, GR_POS, GR_JITTER,
     P_COUNT
 };
 
@@ -78,7 +84,8 @@ inline const Spec kSpecs[] = {
     { "mac3", "Macro 3", 0.f, 1.f, 0.f, 1.f, 0, "" },
     { "mac4", "Macro 4", 0.f, 1.f, 0.f, 1.f, 0, "" },
 
-    MSLOT(1) MSLOT(2) MSLOT(3) MSLOT(4) MSLOT(5) MSLOT(6) MSLOT(7) MSLOT(8)
+    MSLOT(1) MSLOT(2) MSLOT(3) MSLOT(4) MSLOT(5) MSLOT(6)
+    MSLOT(7) MSLOT(8) MSLOT(9) MSLOT(10) MSLOT(11) MSLOT(12)
 
     { "ch_mix",   "Chorus Mix",   0.f, 1.f, 0.f,  1.f, 0, "" },
     { "ch_rate",  "Chorus Rate",  0.1f, 5.f, 0.8f, 1.f, 0, "" },
@@ -90,6 +97,21 @@ inline const Spec kSpecs[] = {
     { "rv_damp",  "Reverb Damp",  0.f, 1.f, 0.5f, 1.f, 0, "" },
     { "rv_mix",   "Reverb Mix",   0.f, 1.f, 0.15f, 1.f, 0, "" },
     { "m_vol",    "Master Volume", 0.f, 1.f, 0.7f, 1.f, 0, "" },
+    { "fx_dist_drive", "Saturation Drive", 0.f, 24.f, 8.f, 0.65f, 0, "" },
+    { "fx_dist_tone",  "Saturation Tone", 200.f, 16000.f, 9000.f, 0.35f, 0, "" },
+    { "fx_dist_mix",   "Saturation Mix", 0.f, 1.f, 0.f, 1.f, 0, "" },
+    { "fx_ph_rate",    "Phaser Rate", 0.05f, 8.f, 0.35f, 0.4f, 0, "" },
+    { "fx_ph_depth",   "Phaser Depth", 0.f, 1.f, 0.65f, 1.f, 0, "" },
+    { "fx_ph_mix",     "Phaser Mix", 0.f, 1.f, 0.f, 1.f, 0, "" },
+    { "fx_width",      "Stereo Width", 0.f, 2.f, 1.f, 1.f, 0, "" },
+    { "fx_chain",      "Effect Chain", 0.f, 2.f, 0.f, 1.f, 2, "Orbit|Space|Drive" },
+    { "l3_rate",       "LFO 3 Rate", 0.05f, 30.f, 0.25f, 0.4f, 0, "" },
+    { "l3_shape",      "LFO 3 Shape", 0.f, 4.f, 4.f, 1.f, 2, "Sine|Triangle|Saw|Square|Random" },
+    { "a_mode",        "Osc A Engine", 0.f, 2.f, 0.f, 1.f, 2, "Wavetable|Granular|Sampler" },
+    { "gr_size",       "Grain Size", 10.f, 500.f, 120.f, 0.5f, 0, "" },
+    { "gr_density",    "Grain Density", 1.f, 60.f, 12.f, 0.5f, 0, "" },
+    { "gr_pos",        "Grain Position", 0.f, 1.f, 0.5f, 1.f, 0, "" },
+    { "gr_jitter",     "Grain Jitter", 0.f, 1.f, 0.25f, 1.f, 0, "" },
 };
 static_assert (sizeof (kSpecs) / sizeof (Spec) == P_COUNT, "Spec table must match enum");
 
@@ -100,7 +122,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     {
         const Spec& s = kSpecs[i];
         juce::String nm = s.name;
-        if (i >= MS1_SRC && i < MS1_SRC + 24)
+        if (i >= MS1_SRC && i < MS1_SRC + 36)
             nm = "Mod " + juce::String ((i - MS1_SRC) / 3 + 1) + " " + nm;
 
         if (s.kind == 2)

@@ -94,6 +94,13 @@ private:
 
 inline const WaveTable& wavetable() { static WaveTable t; return t; }
 
+struct SampleData
+{
+    juce::String name, path;
+    double sampleRate = 44100.0;
+    juce::AudioBuffer<float> audio;
+};
+
 // ------------------------------------------------------------------ filter
 struct SVF
 {
@@ -127,8 +134,9 @@ class GravVoice : public juce::SynthesiserVoice
 {
 public:
     GravVoice (juce::AudioProcessorValueTreeState& s, SharedViz& vz,
-               std::atomic<float>& wh, std::atomic<float>& bd)
-        : viz (vz), wheel (wh), bend (bd)
+               std::atomic<float>& wh, std::atomic<float>& bd,
+               std::atomic<const SampleData*>& sample)
+        : viz (vz), wheel (wh), bend (bd), sampleSource (sample)
     {
         for (int i = 0; i < P_COUNT; ++i) raw[i] = s.getRawParameterValue (kSpecs[i].id);
     }
@@ -142,6 +150,14 @@ public:
         freq = juce::MidiMessage::getMidiNoteInHertz (midiNote);
         vel = velocity;
         ctr = 0;
+        noteSample = sampleSource.load (std::memory_order_acquire);
+        sampleLength = noteSample != nullptr ? noteSample->audio.getNumSamples() : 0;
+        sampleLeft = noteSample != nullptr ? noteSample->audio.getReadPointer (0) : nullptr;
+        sampleRight = noteSample != nullptr ? noteSample->audio.getReadPointer (1) : nullptr;
+        samplePos = 0.0;
+        grainCountdown = 0.0;
+        samplerEnded = false;
+        for (auto& grain : grains) grain.active = false;
         rnd = rng.nextFloat() * 2.f - 1.f;
         for (int u = 0; u < MAXU; ++u) phA[u] = rng.nextFloat();
         for (int i = 0; i < 16; ++i)
@@ -149,7 +165,9 @@ public:
             px[i] = rng.nextFloat() * 4.f - 2.f; py[i] = rng.nextFloat() * 4.f - 2.f;
             vx[i] = vy[i] = 0.f; phB[i] = 0.f; ampS[i] = 0.f; ampT[i] = 0.f; spd[i] = 0.f; incB[i] = 0.f;
         }
-        subPh = 0.f; lph[0] = lph[1] = 0.f; lsh[0] = lsh[1] = 0.f; env2 = 0.f; energy = 0.f;
+        subPh = 0.f;
+        for (int i = 0; i < 3; ++i) { lph[i] = 0.f; lsh[i] = 0.f; }
+        env2 = 0.f; energy = 0.f;
         fl = SVF(); fr = SVF();
         ampEnv.setSampleRate (getSampleRate()); modEnv.setSampleRate (getSampleRate());
         ampEnv.setParameters ({ v[AE_A], v[AE_D], v[AE_S], v[AE_R] });
@@ -183,16 +201,29 @@ public:
             if (ctr-- <= 0) { ctr = CTRL; controlTick(); }
 
             float aL = 0.f, aR = 0.f;
-            for (int u = 0; u < nUni; ++u)
+            if (sourceMode == 0)
             {
-                const float p = phA[u];
-                const float pw = warp > 0.001f ? std::pow (p, 1.f + 3.f * warp) : p;
-                const float w = wt.read (lvl[u], wtpos, pw);
-                aL += w * gL[u]; aR += w * gR[u];
-                phA[u] += incA[u];
-                if (phA[u] >= 1.f) phA[u] -= 1.f;
+                for (int u = 0; u < nUni; ++u)
+                {
+                    const float p = phA[u];
+                    const float pw = warp > 0.001f ? std::pow (p, 1.f + 3.f * warp) : p;
+                    const float w = wt.read (lvl[u], wtpos, pw);
+                    aL += w * gL[u]; aR += w * gR[u];
+                    phA[u] += incA[u];
+                    if (phA[u] >= 1.f) phA[u] -= 1.f;
+                }
+                aL *= aLevel * uniNorm; aR *= aLevel * uniNorm;
             }
-            aL *= aLevel * uniNorm; aR *= aLevel * uniNorm;
+            else if (sourceMode == 1)
+            {
+                renderGranular (aL, aR);
+                aL *= aLevel; aR *= aLevel;
+            }
+            else
+            {
+                renderSampler (aL, aR);
+                aL *= aLevel; aR *= aLevel;
+            }
 
             float bm = 0.f;
             if (bLevel > 0.001f)
@@ -238,27 +269,140 @@ private:
     SharedViz& viz;
     std::atomic<float>& wheel;
     std::atomic<float>& bend;
+    std::atomic<const SampleData*>& sampleSource;
     const std::atomic<float>* raw[P_COUNT];
     float v[P_COUNT] = {};
     juce::Random rng;
     juce::ADSR ampEnv, modEnv;
     SVF fl, fr;
+    struct Grain
+    {
+        double position = 0.0, increment = 1.0;
+        int age = 0, length = 1;
+        float pan = 0.f;
+        bool active = false;
+    };
+    static constexpr int MAX_GRAINS = 32;
+    Grain grains[MAX_GRAINS];
+    const SampleData* noteSample = nullptr;
+    const float* sampleLeft = nullptr;
+    const float* sampleRight = nullptr;
 
     int noteNum = 60, ctr = 0, nUni = 1, ftype = 0;
-    double freq = 440.0;
+    int sourceMode = 0, grainLength = 1, sampleLength = 0;
+    double freq = 440.0, samplePos = 0.0;
+    float grainPeriod = 1.f, grainCountdown = 0.f, grainPosition = 0.5f,
+          grainJitter = 0.f, sampleIncrement = 1.f;
+    bool samplerEnded = false;
     float vel = 1.f, rnd = 0.f, env2 = 0.f, energy = 0.f;
     float phA[MAXU] = {}, incA[MAXU] = {}, gL[MAXU] = {}, gR[MAXU] = {};
     int lvl[MAXU] = {};
     float px[16] = {}, py[16] = {}, vx[16] = {}, vy[16] = {}, phB[16] = {}, incB[16] = {},
           ampS[16] = {}, ampT[16] = {}, spd[16] = {};
-    float subPh = 0.f, incSub = 0.f, lph[2] = {}, lsh[2] = {};
+    float subPh = 0.f, incSub = 0.f, lph[3] = {}, lsh[3] = {};
     float wtpos = 0.f, warp = 0.f, aLevel = 0.f, bLevel = 0.f, subLevel = 0.f, noiseLevel = 0.f,
-          drive = 0.f, dg = 1.f, dgc = 1.f, gain = 0.f, uniNorm = 1.f,
+          aSpread = 0.6f, drive = 0.f, dg = 1.f, dgc = 1.f, gain = 0.f, uniNorm = 1.f,
           fa1 = 0.f, fa2 = 0.f, fa3 = 0.f, fk = 1.f, fcomp = 1.f;
 
     void refreshParams() { for (int i = 0; i < P_COUNT; ++i) v[i] = raw[i]->load(); }
 
     static float cl (float x, float a, float b) { return juce::jlimit (a, b, x); }
+
+    static float readSample (const float* data, int length, double position, bool loop)
+    {
+        if (data == nullptr || length <= 0) return 0.f;
+        if (loop)
+        {
+            if (position >= (double) length || position < 0.0)
+            {
+                position = std::fmod (position, (double) length);
+                if (position < 0.0) position += (double) length;
+            }
+        }
+        else
+            position = juce::jlimit (0.0, (double) (length - 1), position);
+
+        const int index = (int) position;
+        const int next = loop ? (index + 1) % length : juce::jmin (index + 1, length - 1);
+        const float fraction = (float) (position - (double) index);
+        return data[(size_t) index] + (data[(size_t) next] - data[(size_t) index]) * fraction;
+    }
+
+    void startGrain()
+    {
+        if (noteSample == nullptr || sampleLength <= 0) return;
+        Grain* grain = nullptr;
+        for (auto& candidate : grains)
+            if (! candidate.active) { grain = &candidate; break; }
+        if (grain == nullptr) return;
+
+        const double length = (double) sampleLength;
+        const double centre = (double) grainPosition * (length - 1.0);
+        const double jitter = (double) (rng.nextFloat() * 2.f - 1.f)
+                            * (double) grainJitter * length * 0.5;
+        grain->position = std::fmod (centre + jitter + length, length);
+        grain->increment = (double) sampleIncrement;
+        grain->age = 0;
+        grain->length = grainLength;
+        grain->pan = (rng.nextFloat() * 2.f - 1.f) * aSpread;
+        grain->active = true;
+    }
+
+    void renderSampler (float& outL, float& outR)
+    {
+        if (noteSample == nullptr || sampleLength <= 0 || samplePos >= (double) sampleLength)
+            return;
+
+        outL = readSample (sampleLeft, sampleLength, samplePos, false);
+        outR = readSample (sampleRight, sampleLength, samplePos, false);
+        samplePos += (double) sampleIncrement;
+        if (samplePos >= (double) sampleLength && ! samplerEnded)
+        {
+            ampEnv.noteOff();
+            modEnv.noteOff();
+            samplerEnded = true;
+        }
+    }
+
+    void renderGranular (float& outL, float& outR)
+    {
+        if (noteSample == nullptr || sampleLength <= 0) return;
+        grainCountdown -= 1.f;
+        if (grainCountdown <= 0.f)
+        {
+            startGrain();
+            grainCountdown += grainPeriod;
+        }
+
+        float sumL = 0.f, sumR = 0.f;
+        int active = 0;
+        for (auto& grain : grains)
+        {
+            if (! grain.active) continue;
+            if (grain.age >= grain.length) { grain.active = false; continue; }
+
+            const float phase = (float) grain.age / (float) juce::jmax (1, grain.length - 1);
+            const float window = 0.5f - 0.5f * std::cos (6.2831853f * phase);
+            const float leftGain = std::sqrt (0.5f * (1.f - grain.pan));
+            const float rightGain = std::sqrt (0.5f * (1.f + grain.pan));
+            sumL += readSample (sampleLeft, sampleLength, grain.position, true) * window * leftGain;
+            sumR += readSample (sampleRight, sampleLength, grain.position, true) * window * rightGain;
+            ++active;
+
+            grain.position += grain.increment;
+            if (grain.position >= (double) sampleLength)
+                grain.position = std::fmod (grain.position, (double) sampleLength);
+            ++grain.age;
+            if (grain.age >= grain.length) grain.active = false;
+        }
+
+        if (active > 0)
+        {
+            const float norm = 1.f / std::sqrt ((float) active);
+            outL = sumL * norm;
+            outR = sumR * norm;
+        }
+    }
 
     void controlTick()
     {
@@ -266,13 +410,15 @@ private:
         const float dtc = (float) CTRL / sr;
 
         // LFOs
-        float lfo[2];
-        for (int k = 0; k < 2; ++k)
+        const int rateParams[3] = { L1_RATE, L2_RATE, L3_RATE };
+        const int shapeParams[3] = { L1_SHAPE, L2_SHAPE, L3_SHAPE };
+        float lfo[3];
+        for (int k = 0; k < 3; ++k)
         {
-            lph[k] += v[L1_RATE + 2 * k] * dtc;
+            lph[k] += v[rateParams[k]] * dtc;
             if (lph[k] >= 1.f) { lph[k] -= 1.f; lsh[k] = rng.nextFloat() * 2.f - 1.f; }
             const float ph = lph[k];
-            switch ((int) v[L1_SHAPE + 2 * k])
+            switch ((int) v[shapeParams[k]])
             {
                 case 0:  lfo[k] = std::sin (6.2831853f * ph); break;
                 case 1:  lfo[k] = 1.f - 4.f * std::abs (ph - 0.5f); break;
@@ -284,7 +430,8 @@ private:
 
         // modulation sources
         float src[SRC_COUNT] = {};
-        src[SRC_LFO1] = lfo[0]; src[SRC_LFO2] = lfo[1]; src[SRC_ENV2] = env2; src[SRC_VEL] = vel;
+        src[SRC_LFO1] = lfo[0]; src[SRC_LFO2] = lfo[1]; src[SRC_LFO3] = lfo[2];
+        src[SRC_ENV2] = env2; src[SRC_VEL] = vel;
         src[SRC_KEY] = cl (((float) noteNum - 60.f) / 36.f, -1.f, 1.f);
         src[SRC_WHEEL] = wheel.load();
         src[SRC_MAC1] = v[MAC1]; src[SRC_MAC2] = v[MAC2]; src[SRC_MAC3] = v[MAC3]; src[SRC_MAC4] = v[MAC4];
@@ -292,7 +439,7 @@ private:
 
         // modulation matrix
         float mod[DST_COUNT] = {};
-        for (int i = 0; i < 8; ++i)
+        for (int i = 0; i < 12; ++i)
         {
             const int s = (int) v[MS1_SRC + 3 * i], d = (int) v[MS1_DST + 3 * i];
             if (s > 0 && s < SRC_COUNT && d > 0 && d < DST_COUNT)
@@ -303,7 +450,8 @@ private:
         warp = cl (v[A_WARP] + mod[DST_WARP], 0.f, 1.f);
         aLevel = cl (v[A_LEVEL] + mod[DST_ALEVEL], 0.f, 1.f);
         bLevel = cl (v[B_LEVEL] + mod[DST_BLEVEL], 0.f, 1.f);
-        subLevel = v[SUB_LEVEL]; noiseLevel = v[NOISE_LEVEL];
+        subLevel = cl (v[SUB_LEVEL] + mod[DST_SUB], 0.f, 1.f);
+        noiseLevel = cl (v[NOISE_LEVEL] + mod[DST_NOISE], 0.f, 1.f);
         drive = cl (v[F_DRIVE] + mod[DST_DRIVE], 0.f, 1.f);
         dg = 1.f + drive * 8.f; dgc = (1.f + drive * 1.5f) / dg;
         gain = vel * 0.3f * cl (1.f + mod[DST_VOL], 0.f, 2.f);
@@ -322,11 +470,21 @@ private:
         ftype = (int) v[F_TYPE];
 
         // oscillator A (wavetable + unison)
-        const float semis = v[A_OCT] * 12.f + v[A_SEMI] + v[A_FINE] / 100.f + pitchMod;
+        const float semis = v[A_OCT] * 12.f + v[A_SEMI] + v[A_FINE] / 100.f
+                          + pitchMod + mod[DST_AOCT] * 24.f;
+        sourceMode = juce::jlimit (0, 2, (int) v[A_MODE]);
+        const float playbackPitch = (float) freq / 261.625565f * std::pow (2.f, semis / 12.f);
+        sampleIncrement = noteSample != nullptr
+                        ? (float) (noteSample->sampleRate / (double) sr) * playbackPitch : playbackPitch;
+        grainLength = juce::jmax (2, juce::roundToInt (v[GR_SIZE] * 0.001f * sr));
+        grainPeriod = sr / juce::jmax (1.f, v[GR_DENSITY]);
+        grainPosition = cl (v[GR_POS], 0.f, 1.f);
+        grainJitter = cl (v[GR_JITTER], 0.f, 1.f);
         const float frA = (float) freq * std::pow (2.f, semis / 12.f);
         nUni = juce::jlimit (1, MAXU, (int) v[A_UNI]);
         uniNorm = 1.f / std::sqrt ((float) nUni);
         const float det = cl (v[A_DETUNE] + mod[DST_DETUNE] * 0.5f, 0.f, 1.f);
+        aSpread = cl (v[A_SPREAD] + mod[DST_SPREAD], 0.f, 1.f);
         for (int u = 0; u < nUni; ++u)
         {
             const float pos = nUni > 1 ? ((float) u / (float) (nUni - 1)) * 2.f - 1.f : 0.f;
@@ -336,7 +494,7 @@ private:
             int l = 0;
             while (l < WaveTable::LEVELS - 1 && (1024 >> l) > maxH) ++l;
             lvl[u] = l;
-            const float ang = (pos * v[A_SPREAD] + 1.f) * 0.7853982f;
+            const float ang = (pos * aSpread + 1.f) * 0.7853982f;
             gL[u] = std::cos (ang); gR[u] = std::sin (ang);
         }
         incSub = 6.2831853f * (float) freq * 0.5f * std::pow (2.f, pitchMod / 12.f) / sr;
@@ -345,8 +503,10 @@ private:
         const float pull = juce::jmax (0.3f, v[B_PULL] + mod[DST_GPULL] * 10.f);
         const float chaos = cl (v[B_CHAOS] + mod[DST_GCHAOS], 0.f, 1.f);
         const float bright = cl (v[B_BRIGHT] + mod[DST_GBRIGHT], 0.f, 1.f);
-        const float frB = (float) freq * std::pow (2.f, (v[B_OCT] * 12.f + pitchMod) / 12.f);
-        gravityStep (pull, chaos, bright, v[B_SWIRL], frB, sr);
+        const float frB = (float) freq * std::pow (2.f, (v[B_OCT] * 12.f + pitchMod
+                                                         + mod[DST_BOCT] * 24.f) / 12.f);
+        const float swirl = cl (v[B_SWIRL] + mod[DST_SWIRL], 0.f, 1.f);
+        gravityStep (pull, chaos, bright, swirl, frB, sr);
 
         for (int i = 0; i < 16; ++i)
         {
