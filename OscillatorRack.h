@@ -10,7 +10,10 @@
 enum class OscillatorKind : std::uint8_t
 {
     wavetable = 0,
-    gravity = 1
+    sampler = 1,
+    granular = 2,
+    gravity = 3,
+    bass = 4
 };
 
 struct OscillatorSlot
@@ -27,21 +30,27 @@ struct OscillatorRackState
     static constexpr std::size_t maxSlotChecksPerAudioBlock = maxSlots * maxPolyphony;
 
     std::array<OscillatorSlot, maxSlots> slots {};
-    std::uint8_t count = 2;
-    std::uint8_t nextId = 3;
+    std::uint8_t count = 5;
+    std::uint8_t nextId = 6;
     std::uint16_t revision = 0;
 
     OscillatorRackState()
     {
         slots[0] = { 1, OscillatorKind::wavetable, true };
-        slots[1] = { 2, OscillatorKind::gravity, true };
+        slots[1] = { 2, OscillatorKind::sampler, true };
+        slots[2] = { 3, OscillatorKind::granular, true };
+        slots[3] = { 4, OscillatorKind::gravity, true };
+        slots[4] = { 5, OscillatorKind::bass, true };
     }
 };
 
 struct OscillatorRackMix
 {
     int wavetableSlots = 0;
+    int samplerSlots = 0;
+    int granularSlots = 0;
     int gravitySlots = 0;
+    int bassSlots = 0;
 };
 
 inline OscillatorRackMix countEnabledOscillators (const OscillatorRackState& state) noexcept
@@ -54,8 +63,14 @@ inline OscillatorRackMix countEnabledOscillators (const OscillatorRackState& sta
         const auto& slot = state.slots[i];
         if (! slot.enabled)
             continue;
-        if (slot.kind == OscillatorKind::wavetable) ++mix.wavetableSlots;
-        else if (slot.kind == OscillatorKind::gravity) ++mix.gravitySlots;
+        switch (slot.kind)
+        {
+            case OscillatorKind::wavetable: ++mix.wavetableSlots; break;
+            case OscillatorKind::sampler: ++mix.samplerSlots; break;
+            case OscillatorKind::granular: ++mix.granularSlots; break;
+            case OscillatorKind::gravity: ++mix.gravitySlots; break;
+            case OscillatorKind::bass: ++mix.bassSlots; break;
+        }
     }
     return mix;
 }
@@ -106,7 +121,7 @@ private:
 
 class OscillatorRack
 {
-    static_assert (std::atomic<std::uint32_t>::is_always_lock_free, "Rack state publication must be lock-free");
+    static_assert (std::atomic<std::uint64_t>::is_always_lock_free, "Rack state publication must be lock-free");
 
 public:
     OscillatorRack() : appliedState (packApplied (audioState)) {}
@@ -262,7 +277,7 @@ private:
     CommandQueue commands;
     OscillatorRackState desiredState;
     OscillatorRackState audioState;
-    std::atomic<std::uint32_t> appliedState;
+    std::atomic<std::uint64_t> appliedState;
 
     bool publish (const OscillatorRackState& next)
     {
@@ -276,7 +291,7 @@ private:
 
     static bool isValidKind (OscillatorKind kind) noexcept
     {
-        return kind == OscillatorKind::wavetable || kind == OscillatorKind::gravity;
+        return static_cast<unsigned int> (kind) <= static_cast<unsigned int> (OscillatorKind::bass);
     }
 
     static bool isValidIndex (const OscillatorRackState& state, int index) noexcept
@@ -298,23 +313,29 @@ private:
         return 0;
     }
 
-    static std::uint32_t packApplied (const OscillatorRackState& state) noexcept
+    static std::uint64_t packApplied (const OscillatorRackState& state) noexcept
     {
         const auto mix = countEnabledOscillators (state);
-        std::uint32_t packed = static_cast<std::uint32_t> (state.count & 0x3f)
-                             | (static_cast<std::uint32_t> (state.revision & 0x1fff) << 6)
-                             | (static_cast<std::uint32_t> (mix.wavetableSlots & 0x3f) << 19)
-                             | (static_cast<std::uint32_t> (mix.gravitySlots & 0x3f) << 25);
+        std::uint64_t packed = static_cast<std::uint64_t> (state.count & 0x3f)
+                             | (static_cast<std::uint64_t> (state.revision & 0x1fff) << 6)
+                             | (static_cast<std::uint64_t> (mix.wavetableSlots & 0x3f) << 19)
+                             | (static_cast<std::uint64_t> (mix.samplerSlots & 0x3f) << 25)
+                             | (static_cast<std::uint64_t> (mix.granularSlots & 0x3f) << 31)
+                             | (static_cast<std::uint64_t> (mix.gravitySlots & 0x3f) << 37)
+                             | (static_cast<std::uint64_t> (mix.bassSlots & 0x3f) << 43);
         return packed;
     }
 
-    static OscillatorRackAppliedState unpackApplied (std::uint32_t packed) noexcept
+    static OscillatorRackAppliedState unpackApplied (std::uint64_t packed) noexcept
     {
         OscillatorRackAppliedState state;
         state.count = static_cast<std::uint8_t> (packed & 0x3f);
         state.revision = static_cast<std::uint16_t> ((packed >> 6) & 0x1fff);
         state.mix.wavetableSlots = static_cast<int> ((packed >> 19) & 0x3f);
-        state.mix.gravitySlots = static_cast<int> ((packed >> 25) & 0x3f);
+        state.mix.samplerSlots = static_cast<int> ((packed >> 25) & 0x3f);
+        state.mix.granularSlots = static_cast<int> ((packed >> 31) & 0x3f);
+        state.mix.gravitySlots = static_cast<int> ((packed >> 37) & 0x3f);
+        state.mix.bassSlots = static_cast<int> ((packed >> 43) & 0x3f);
         return state;
     }
 };

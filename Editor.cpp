@@ -20,7 +20,10 @@ OscillatorRackScreen::SlotRow::SlotRow (OscillatorRackScreen& screen, int slotIn
     addAndMakeVisible (enabled);
 
     kind.addItem ("Wavetable", 1);
-    kind.addItem ("Gravity", 2);
+    kind.addItem ("Sampler", 2);
+    kind.addItem ("Granular", 3);
+    kind.addItem ("Gravity", 4);
+    kind.addItem ("Bass", 5);
     kind.onChange = [this]
     {
         const auto selected = kind.getSelectedId();
@@ -180,6 +183,369 @@ void OscillatorRackScreen::layoutRows (int count)
         rows[i]->setBounds (0, (int) i * (rowHeight + rowGap), contentWidth, rowHeight);
 }
 
+OscillatorModuleStrip::ModuleCard::ModuleCard (GravProc& p, int slot)
+    : processor (p), index (slot)
+{
+    kind.addItem ("WAVETABLE", (int) OscillatorKind::wavetable + 1);
+    kind.addItem ("SAMPLER", (int) OscillatorKind::sampler + 1);
+    kind.addItem ("GRANULAR", (int) OscillatorKind::granular + 1);
+    kind.addItem ("GRAVITY", (int) OscillatorKind::gravity + 1);
+    kind.addItem ("BASS / SUB", (int) OscillatorKind::bass + 1);
+    kind.onChange = [this]
+    {
+        const int selected = kind.getSelectedId();
+        if (selected > 0 && processor.setOscillatorSlotKind (index, (OscillatorKind) (selected - 1)))
+        {
+            currentKind = (OscillatorKind) (selected - 1);
+            updateVisibleControls();
+            resized();
+            repaint();
+        }
+    };
+    addAndMakeVisible (kind);
+    enabled.onClick = [this]
+    {
+        const auto state = processor.getDesiredOscillatorRackState();
+        if (index < state.count)
+            processor.setOscillatorSlotEnabled (index, ! state.slots[(size_t) index].enabled);
+    };
+    addAndMakeVisible (enabled);
+
+    filterAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (
+        processor.apvts, oscillatorParamID (index, OP_FILTER), filterSend);
+    loopAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (
+        processor.apvts, oscillatorParamID (index, OP_LOOP), loop);
+    filterSend.setButtonText ("FILTER SEND");
+    loop.setButtonText ("LOOP");
+    addAndMakeVisible (filterSend);
+    addAndMakeVisible (loop);
+    sampleButton.onClick = [this] { showSampleChooser(); };
+    addAndMakeVisible (sampleButton);
+
+    for (int param = 0; param < OSC_PARAM_COUNT; ++param)
+        if (param != OP_LOOP && param != OP_FILTER)
+        {
+            const auto& spec = kOscillatorParamSpecs[param];
+            knobs[(size_t) param] = std::make_unique<Knob> (
+                processor.apvts, oscillatorParamID (index, param), spec.name, spec.df);
+            addAndMakeVisible (*knobs[(size_t) param]);
+        }
+    updateVisibleControls();
+}
+
+void OscillatorModuleStrip::ModuleCard::refresh (const OscillatorSlot* slot)
+{
+    setVisible (slot != nullptr);
+    if (slot == nullptr)
+        return;
+    enabled.setToggleState (slot->enabled, dontSendNotification);
+    enabled.setButtonText (slot->enabled ? "ON" : "OFF");
+    if (currentKind != slot->kind)
+    {
+        currentKind = slot->kind;
+        updateVisibleControls();
+    }
+    kind.setSelectedId ((int) slot->kind + 1, dontSendNotification);
+    const auto sampleName = processor.getOscillatorSampleName (index);
+    sampleButton.setButtonText (sampleName == "LOAD SAMPLE" ? sampleName : sampleName.substring (0, 18));
+    sampleButton.setTooltip (sampleName);
+}
+
+void OscillatorModuleStrip::ModuleCard::updateVisibleControls()
+{
+    visibleParamCount = 0;
+    const auto add = [this] (int param) { visibleParams[(size_t) visibleParamCount++] = param; };
+    for (const int param : { OP_LEVEL, OP_OCT, OP_SEMI, OP_FINE, OP_PAN, OP_PHASE })
+        add (param);
+    if (currentKind == OscillatorKind::wavetable)
+        for (const int param : { OP_DETUNE, OP_WAVE, OP_WARP, OP_UNISON, OP_SPREAD })
+            add (param);
+    else if (currentKind == OscillatorKind::sampler)
+        for (const int param : { OP_SAMPLE_START, OP_SAMPLE_END })
+            add (param);
+    else if (currentKind == OscillatorKind::granular)
+        for (const int param : { OP_SAMPLE_START, OP_SAMPLE_END, OP_GRAIN_SIZE,
+                                 OP_GRAIN_DENSITY, OP_GRAIN_POSITION })
+            add (param);
+    else if (currentKind == OscillatorKind::gravity)
+        for (const int param : { OP_WAVE, OP_WARP, OP_DETUNE, OP_SPREAD })
+            add (param);
+    else if (currentKind == OscillatorKind::bass)
+        add (OP_BASS_SHAPE);
+    for (int param = 0; param < OSC_PARAM_COUNT; ++param)
+        if (knobs[(size_t) param] != nullptr)
+        {
+            knobs[(size_t) param]->setVisible (false);
+            knobs[(size_t) param]->l.setText (kOscillatorParamSpecs[param].name, dontSendNotification);
+        }
+    for (int i = 0; i < visibleParamCount; ++i)
+        knobs[(size_t) visibleParams[(size_t) i]]->setVisible (true);
+    if (currentKind == OscillatorKind::wavetable)
+    {
+        knobs[OP_WAVE]->l.setText ("Position", dontSendNotification);
+        knobs[OP_UNISON]->l.setText ("Voices", dontSendNotification);
+    }
+    else if (currentKind == OscillatorKind::gravity)
+    {
+        knobs[OP_WAVE]->l.setText ("Pull", dontSendNotification);
+        knobs[OP_WARP]->l.setText ("Chaos", dontSendNotification);
+        knobs[OP_DETUNE]->l.setText ("Bright", dontSendNotification);
+        knobs[OP_SPREAD]->l.setText ("Swirl", dontSendNotification);
+    }
+    else if (currentKind == OscillatorKind::sampler || currentKind == OscillatorKind::granular)
+    {
+        knobs[OP_SAMPLE_START]->l.setText ("Start", dontSendNotification);
+        knobs[OP_SAMPLE_END]->l.setText ("End", dontSendNotification);
+        knobs[OP_GRAIN_SIZE]->l.setText ("Grain", dontSendNotification);
+        knobs[OP_GRAIN_DENSITY]->l.setText ("Density", dontSendNotification);
+        knobs[OP_GRAIN_POSITION]->l.setText ("Position", dontSendNotification);
+    }
+    else if (currentKind == OscillatorKind::bass)
+        knobs[OP_BASS_SHAPE]->l.setText ("Waveform", dontSendNotification);
+    sampleButton.setVisible (currentKind == OscillatorKind::sampler
+                          || currentKind == OscillatorKind::granular);
+    loop.setVisible (currentKind == OscillatorKind::sampler);
+}
+
+void OscillatorModuleStrip::ModuleCard::showSampleChooser()
+{
+    chooser = std::make_unique<FileChooser> ("Load sample", File{}, "*.wav;*.aif;*.aiff;*.flac;*.ogg");
+    chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+                          [this] (const FileChooser& fileChooser)
+    {
+        const auto file = fileChooser.getResult();
+        if (file.existsAsFile())
+        {
+            String error;
+            if (! processor.loadOscillatorSample (index, file, error))
+                AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon,
+                    "Sample could not be loaded", error);
+            else
+            {
+                const auto state = processor.getDesiredOscillatorRackState();
+                if (index < state.count)
+                    refresh (&state.slots[(size_t) index]);
+            }
+        }
+    });
+}
+
+void OscillatorModuleStrip::ModuleCard::paint (Graphics& g)
+{
+    auto bounds = getLocalBounds().toFloat();
+    g.setGradientFill (ColourGradient (pal::panel.brighter (0.05f), bounds.getTopLeft(),
+                                       pal::panel.darker (0.12f), bounds.getBottomLeft(), false));
+    g.fillRoundedRectangle (bounds, 11.f);
+    g.setColour (pal::edge);
+    g.drawRoundedRectangle (bounds.reduced (0.5f), 11.f, 1.f);
+    g.setColour (pal::cyan.withAlpha (0.8f));
+    g.fillRoundedRectangle (9.f, 9.f, 3.f, 14.f, 1.5f);
+    g.setColour (pal::text);
+    g.setFont (Font (FontOptions (11.f, Font::bold)));
+    g.drawText ("OSC " + String (index + 1), 18, 7, 68, 18, Justification::centredLeft);
+
+    auto graph = Rectangle<float> (10.f, 65.f, (float) getWidth() - 20.f, 55.f);
+    g.setColour (Colour (0xff0a1116));
+    g.fillRoundedRectangle (graph, 6.f);
+    g.setColour (pal::edge.withAlpha (0.65f));
+    g.drawRoundedRectangle (graph, 6.f, 1.f);
+    Path wavePath;
+    const auto* sample = processor.getOscillatorSample (index);
+    if (currentKind == OscillatorKind::gravity)
+    {
+        const auto centre = graph.getCentre();
+        const float scaleX = graph.getWidth() * 0.22f, scaleY = graph.getHeight() * 0.38f;
+        for (int particle = 0; particle < 16; ++particle)
+        {
+            const float px = centre.x + processor.viz.x[particle].load() * scaleX;
+            const float py = centre.y + processor.viz.y[particle].load() * scaleY;
+            const float alpha = juce::jlimit (0.25f, 1.f, processor.viz.a[particle].load());
+            const float radius = 1.5f + alpha * 2.5f;
+            g.setColour ((particle % 2 == 0 ? pal::cyan : pal::mag).withAlpha (alpha));
+            g.fillEllipse (px - radius, py - radius, radius * 2.f, radius * 2.f);
+        }
+        return;
+    }
+    int bassShape = 0;
+    if (currentKind == OscillatorKind::bass)
+        if (const auto* shape = processor.apvts.getRawParameterValue (oscillatorParamID (index, OP_BASS_SHAPE)))
+            bassShape = (int) shape->load();
+    const int points = juce::jmax (2, (int) graph.getWidth());
+    for (int x = 0; x < points; ++x)
+    {
+        const float phase = (float) x / (float) (points - 1);
+        float value = 0.f;
+        if (currentKind == OscillatorKind::sampler || currentKind == OscillatorKind::granular)
+        {
+            if (sample != nullptr && sample->audio.getNumSamples() > 0)
+            {
+                const int sampleIndex = juce::jlimit (0, sample->audio.getNumSamples() - 1,
+                    (int) (phase * (float) sample->audio.getNumSamples()));
+                value = (sample->audio.getReadPointer (0)[sampleIndex]
+                       + sample->audio.getReadPointer (1)[sampleIndex]) * 0.5f;
+            }
+            else
+                value = 0.f;
+        }
+        else if (currentKind == OscillatorKind::wavetable)
+        {
+            const auto* wave = processor.apvts.getRawParameterValue (oscillatorParamID (index, OP_WAVE));
+            const auto* warp = processor.apvts.getRawParameterValue (oscillatorParamID (index, OP_WARP));
+            const float p = warp != nullptr && warp->load() > 0.001f
+                ? std::pow (phase, 1.f + 3.f * warp->load()) : phase;
+            value = wavetable().read (3, wave != nullptr ? wave->load() : 0.25f, p);
+        }
+        else if (currentKind == OscillatorKind::bass && bassShape == 1)
+            value = 1.f - 4.f * std::abs (phase - 0.5f);
+        else if (currentKind == OscillatorKind::bass && bassShape == 2)
+            value = 2.f * phase - 1.f;
+        else if (currentKind == OscillatorKind::bass && bassShape == 3)
+            value = phase < 0.5f ? 1.f : -1.f;
+        else
+            value = std::sin (phase * 6.2831853f);
+        const float px = graph.getX() + 5.f + phase * (graph.getWidth() - 10.f);
+        const float py = graph.getCentreY() - juce::jlimit (-1.f, 1.f, value) * graph.getHeight() * 0.39f;
+        if (x == 0) wavePath.startNewSubPath (px, py); else wavePath.lineTo (px, py);
+    }
+    g.setGradientFill (ColourGradient (pal::cyan, graph.getX(), 0.f, pal::mag, graph.getRight(), 0.f, false));
+    g.strokePath (wavePath, PathStrokeType (1.7f));
+    if ((currentKind == OscillatorKind::sampler || currentKind == OscillatorKind::granular)
+        && sample == nullptr)
+    {
+        g.setColour (pal::dim.withAlpha (0.8f));
+        g.setFont (Font (FontOptions (9.f, Font::bold)));
+        g.drawText ("NO SAMPLE LOADED", graph.toNearestInt(), Justification::centred);
+    }
+}
+
+void OscillatorModuleStrip::ModuleCard::resized()
+{
+    enabled.setBounds (getWidth() - 52, 8, 44, 22);
+    kind.setBounds (82, 8, getWidth() - 138, 22);
+    sampleButton.setBounds (10, 32, getWidth() - 20, 22);
+    filterSend.setBounds (10, 124, 92, 22);
+    loop.setBounds (108, 124, 62, 22);
+
+    auto area = getLocalBounds().reduced (8);
+    area.removeFromTop (150);
+    const int columns = 3;
+    const int cellWidth = area.getWidth() / columns;
+    const int rows = juce::jmax (1, (visibleParamCount + columns - 1) / columns);
+    const int cellHeight = juce::jmax (42, area.getHeight() / rows);
+    for (int i = 0; i < visibleParamCount; ++i)
+    {
+        const int row = i / columns, column = i % columns;
+        knobs[(size_t) visibleParams[(size_t) i]]->setBounds (
+            area.getX() + column * cellWidth, area.getY() + row * cellHeight,
+            cellWidth, cellHeight);
+    }
+}
+
+OscillatorModuleStrip::OscillatorModuleStrip (GravProc& p) : processor (p)
+{
+    viewport.setViewedComponent (&content, false);
+    viewport.setScrollBarsShown (false, true);
+    addAndMakeVisible (viewport);
+    startTimerHz (12);
+    refreshRack();
+}
+
+void OscillatorModuleStrip::paint (Graphics& g)
+{
+    g.setColour (pal::dim);
+    g.setFont (Font (FontOptions (10.f, Font::bold)));
+    g.drawText ("OSCILLATOR MODULES  /  INDEPENDENT SOURCES", 4, 0, getWidth() - 8, 16,
+                Justification::centredLeft);
+}
+
+void OscillatorModuleStrip::resized()
+{
+    viewport.setBounds (getLocalBounds().withTrimmedTop (18));
+    constexpr int cardWidth = 230, gap = 8;
+    content.setSize (juce::jmax (viewport.getWidth(), displayedCount * (cardWidth + gap)),
+                     viewport.getHeight());
+    for (size_t i = 0; i < cards.size(); ++i)
+        if (cards[i] != nullptr)
+            cards[i]->setBounds ((int) i * (cardWidth + gap), 0, cardWidth, viewport.getHeight());
+}
+
+void OscillatorModuleStrip::timerCallback()
+{
+    refreshRack();
+}
+
+void OscillatorModuleStrip::refreshRack()
+{
+    const auto state = processor.getDesiredOscillatorRackState();
+    displayedCount = state.count;
+    for (size_t i = 0; i < cards.size(); ++i)
+    {
+        if (i < state.count)
+        {
+            if (cards[i] == nullptr)
+            {
+                cards[i] = std::make_unique<ModuleCard> (processor, (int) i);
+                content.addAndMakeVisible (*cards[i]);
+            }
+            cards[i]->refresh (&state.slots[i]);
+        }
+        else if (cards[i] != nullptr)
+            cards[i]->setVisible (false);
+    }
+    resized();
+}
+
+void FilterResponseView::paint (Graphics& g)
+{
+    auto bounds = getLocalBounds().toFloat().reduced (4.f, 2.f);
+    g.setColour (Colour (0xff0b1116));
+    g.fillRoundedRectangle (bounds, 7.f);
+    const float cutoff = juce::jlimit (20.f, 20000.f, parameters.getRawParameterValue ("f_cut")->load());
+    const float resonance = juce::jlimit (0.f, 1.f, parameters.getRawParameterValue ("f_res")->load());
+    const int type = (int) parameters.getRawParameterValue ("f_type")->load();
+    const float q = 0.5f + resonance * 8.f;
+    const float minHz = 20.f, maxHz = 20000.f;
+    const auto xFor = [bounds, minHz, maxHz] (float hz)
+    {
+        const float ratio = std::log (juce::jlimit (minHz, maxHz, hz) / minHz) / std::log (maxHz / minHz);
+        return bounds.getX() + ratio * bounds.getWidth();
+    };
+    for (int line = 1; line < 4; ++line)
+    {
+        const float y = bounds.getY() + bounds.getHeight() * (float) line / 4.f;
+        g.setColour (pal::edge.withAlpha (0.45f));
+        g.drawHorizontalLine ((int) y, bounds.getX(), bounds.getRight());
+    }
+    Path response;
+    constexpr int samples = 180;
+    for (int i = 0; i < samples; ++i)
+    {
+        const float x = (float) i / (float) (samples - 1);
+        const float hz = minHz * std::pow (maxHz / minHz, x);
+        const float ratio = hz / cutoff;
+        const float denominator = std::sqrt ((1.f - ratio * ratio) * (1.f - ratio * ratio)
+                                             + (ratio / q) * (ratio / q));
+        float magnitude = 0.f;
+        if (type == 0) magnitude = 1.f / denominator;
+        else if (type == 1) magnitude = (ratio / q) / denominator;
+        else if (type == 2) magnitude = ratio * ratio / denominator;
+        else magnitude = std::abs (1.f - ratio * ratio) / denominator;
+        const float db = juce::jlimit (-24.f, 12.f, 20.f * std::log10 (juce::jmax (magnitude, 0.001f)));
+        const float y = bounds.getBottom() - (db + 24.f) / 36.f * bounds.getHeight();
+        const float px = bounds.getX() + x * bounds.getWidth();
+        if (i == 0) response.startNewSubPath (px, y); else response.lineTo (px, y);
+    }
+    g.setColour (pal::mag.withAlpha (0.7f));
+    g.drawVerticalLine ((int) xFor (cutoff), bounds.getY(), bounds.getBottom());
+    g.setGradientFill (ColourGradient (pal::cyan, bounds.getX(), 0.f, pal::mag, bounds.getRight(), 0.f, false));
+    g.strokePath (response, PathStrokeType (2.f));
+    g.setColour (pal::dim);
+    g.setFont (Font (FontOptions (9.f)));
+    g.drawText ("20 Hz", bounds.toNearestInt().removeFromBottom (12), Justification::centredLeft);
+    g.drawText ("20 kHz", (int) bounds.getRight() - 48, (int) bounds.getBottom() - 12, 44, 11,
+                Justification::centredRight);
+}
+
 Panel* GravEditor::newPanel (const String& title, int cols, int cellH)
 {
     auto* p = new Panel();
@@ -197,28 +563,17 @@ Knob* GravEditor::addKnob (Panel& p, int idx, const String& label)
 }
 
 GravEditor::GravEditor (GravProc& p)
-    : AudioProcessorEditor (&p), proc (p), viz (p), matrix (p.apvts), wave (p.apvts),
-      envelopes (p.apvts), rackScreen (p)
+    : AudioProcessorEditor (&p), proc (p), matrix (p.apvts), filterResponse (p.apvts),
+      oscillatorModules (p), envelopes (p.apvts), rackScreen (p)
 {
     setLookAndFeel (&laf);
 
     // ---- SOUND page
     {
-        auto* a = newPanel ("Osc A  -  Wavetable", 5, 84);
-        a->setExtra (&wave, 70);
-        addKnob (*a, A_WAVE, "Position"); addKnob (*a, A_WARP, "Warp"); addKnob (*a, A_OCT, "Octave");
-        addKnob (*a, A_SEMI, "Semi"); addKnob (*a, A_FINE, "Fine");
-        addKnob (*a, A_LEVEL, "Level"); addKnob (*a, A_UNI, "Unison"); addKnob (*a, A_DETUNE, "Detune");
-        addKnob (*a, A_SPREAD, "Spread");
-
-        auto* b = newPanel ("Osc B  -  Gravity", 4, 84);
-        b->setExtra (&viz, 154);
-        addKnob (*b, B_LEVEL, "Level"); addKnob (*b, B_PULL, "Pull"); addKnob (*b, B_CHAOS, "Chaos");
-        addKnob (*b, B_BRIGHT, "Bright"); addKnob (*b, B_OCT, "Octave"); addKnob (*b, B_SWIRL, "Swirl");
-        addKnob (*b, SUB_LEVEL, "Sub"); addKnob (*b, NOISE_LEVEL, "Noise");
-
-        auto* f = newPanel ("Filter", 2, 84);
-        auto* ft = new Choice (proc.apvts, F_TYPE); owned.add (ft); f->setExtra (ft, 26);
+        pages[0].addAndMakeVisible (oscillatorModules);
+        auto* f = newPanel ("Multi-Mode Filter", 2, 78);
+        f->setExtra (&filterResponse, 106);
+        auto* ft = new Choice (proc.apvts, F_TYPE); owned.add (ft); f->add (ft);
         addKnob (*f, F_CUT, "Cutoff"); addKnob (*f, F_RES, "Reso");
         addKnob (*f, F_DRIVE, "Drive"); addKnob (*f, F_KEY, "Key Trk");
 
@@ -227,7 +582,7 @@ GravEditor::GravEditor (GravProc& p)
         addKnob (*e, AE_A, "Amp A"); addKnob (*e, AE_D, "Amp D"); addKnob (*e, AE_S, "Amp S"); addKnob (*e, AE_R, "Amp R");
         addKnob (*e, ME_A, "Mod A"); addKnob (*e, ME_D, "Mod D"); addKnob (*e, ME_S, "Mod S"); addKnob (*e, ME_R, "Mod R");
 
-        for (auto* pn : { a, b, f, e }) pages[0].addAndMakeVisible (*pn);
+        for (auto* pn : { f, e }) pages[0].addAndMakeVisible (*pn);
     }
 
     // ---- performance macros
@@ -462,7 +817,7 @@ void GravEditor::paint (Graphics& g)
 
 void GravEditor::resized()
 {
-    if (panels.size() < 11 || macroPanel == nullptr) return;
+    if (panels.size() < 9 || macroPanel == nullptr) return;
     auto r = getLocalBounds().reduced (16, 0);
 
     // header
@@ -490,30 +845,27 @@ void GravEditor::resized()
     aboutScreen.setBounds (getLocalBounds());
     rackScreen.setBounds (getLocalBounds());
     const int gap = 12;
-    const int topHeight = (H - gap) * 53 / 100;
-    const int topWidth = W - 2 * gap;
-    const int oscAWidth = topWidth * 40 / 100;
-    const int oscBWidth = topWidth * 35 / 100;
-    panels[0]->setBounds (0, 0, oscAWidth, topHeight); // Wavetable oscillator
-    panels[1]->setBounds (oscAWidth + gap, 0, oscBWidth, topHeight); // Gravity oscillator
-    panels[2]->setBounds (oscAWidth + oscBWidth + 2 * gap, 0,
-                          W - oscAWidth - oscBWidth - 2 * gap, topHeight); // Filter
+    const int topHeight = (H - gap) * 55 / 100;
+    oscillatorModules.setBounds (0, 0, W, topHeight);
     const int bottomY = topHeight + gap;
     const int bottomHeight = H - bottomY;
-    const int envelopeWidth = (W - gap) * 62 / 100;
-    panels[3]->setBounds (0, bottomY, envelopeWidth, bottomHeight); // Envelopes
-    panels[4]->setBounds (envelopeWidth + gap, bottomY, W - envelopeWidth - gap, bottomHeight); // Macros
+    const int filterWidth = (W - 2 * gap) * 32 / 100;
+    const int envelopeWidth = (W - 2 * gap) * 38 / 100;
+    panels[0]->setBounds (0, bottomY, filterWidth, bottomHeight);
+    panels[1]->setBounds (filterWidth + gap, bottomY, envelopeWidth, bottomHeight);
+    panels[2]->setBounds (filterWidth + envelopeWidth + 2 * gap, bottomY,
+                          W - filterWidth - envelopeWidth - 2 * gap, bottomHeight);
 
     // modulation page
     const int lfoWidth = 230, lfoGap = 12;
     const int lfoHeight = (H - lfoGap) / 2;
-    panels[5]->setBounds (0, 0, lfoWidth, lfoHeight);
-    panels[6]->setBounds (0, lfoHeight + lfoGap, lfoWidth, H - lfoHeight - lfoGap);
-    panels[7]->setBounds (lfoWidth + lfoGap, 0, W - lfoWidth - lfoGap, H);
+    panels[3]->setBounds (0, 0, lfoWidth, lfoHeight);
+    panels[4]->setBounds (0, lfoHeight + lfoGap, lfoWidth, H - lfoHeight - lfoGap);
+    panels[5]->setBounds (lfoWidth + lfoGap, 0, W - lfoWidth - lfoGap, H);
 
     // effects page
     const int fw = (W - 2 * gap) / 3;
-    panels[8]->setBounds (0, 0, fw, H);
-    panels[9]->setBounds (fw + gap, 0, fw, H);
-    panels[10]->setBounds ((fw + gap) * 2, 0, W - (fw + gap) * 2, H);
+    panels[6]->setBounds (0, 0, fw, H);
+    panels[7]->setBounds (fw + gap, 0, fw, H);
+    panels[8]->setBounds ((fw + gap) * 2, 0, W - (fw + gap) * 2, H);
 }

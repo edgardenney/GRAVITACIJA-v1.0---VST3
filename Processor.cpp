@@ -6,12 +6,119 @@ GravProc::GravProc()
       apvts (*this, nullptr, "PARAMS", makeLayout())
 {
     wavetable();   // build tables up-front, not on the audio thread
+    formats.registerBasicFormats();
+    for (auto& sample : samplePointers)
+        sample.store (nullptr, std::memory_order_relaxed);
     synth.addSound (new GravSound());
     for (size_t i = 0; i < OscillatorRackState::maxPolyphony; ++i)
-        synth.addVoice (new GravVoice (apvts, viz, wheel, bend, rack));
+        synth.addVoice (new GravVoice (apvts, viz, wheel, bend, rack, samplePointers));
     for (int i = 0; i < P_COUNT; ++i)
         raw[i] = apvts.getRawParameterValue (kSpecs[i].id);
     setPreset (1);
+}
+
+bool GravProc::addOscillatorSlot()
+{
+    const auto before = rack.getDesiredState();
+    if (! rack.addSlot())
+        return false;
+    synchronizeOscillatorSlotSettings (before, rack.getDesiredState());
+    return true;
+}
+
+bool GravProc::removeOscillatorSlot (int index)
+{
+    const auto before = rack.getDesiredState();
+    if (index < 0 || index >= before.count || ! rack.removeSlot (index))
+        return false;
+    synchronizeOscillatorSlotSettings (before, rack.getDesiredState());
+    return true;
+}
+
+bool GravProc::duplicateOscillatorSlot (int index)
+{
+    const auto before = rack.getDesiredState();
+    if (index < 0 || index >= before.count || ! rack.duplicateSlot (index))
+        return false;
+    const auto after = rack.getDesiredState();
+    synchronizeOscillatorSlotSettings (before, after, after.slots[(size_t) index + 1].id,
+                                       before.slots[(size_t) index].id);
+    return true;
+}
+
+bool GravProc::moveOscillatorSlot (int from, int to)
+{
+    const auto before = rack.getDesiredState();
+    if (! rack.moveSlot (from, to))
+        return false;
+    synchronizeOscillatorSlotSettings (before, rack.getDesiredState());
+    return true;
+}
+
+GravProc::OscillatorSlotSettings GravProc::getOscillatorSlotSettings (int slot) const
+{
+    OscillatorSlotSettings settings;
+    for (int param = 0; param < OSC_PARAM_COUNT; ++param)
+        if (const auto* value = apvts.getRawParameterValue (oscillatorParamID (slot, param)))
+            settings.parameters[(size_t) param] = value->load (std::memory_order_relaxed);
+    settings.sample = samplePointers[(size_t) slot].load (std::memory_order_acquire);
+    {
+        const std::lock_guard<std::mutex> lock (sampleMutex);
+        settings.samplePath = samplePaths[(size_t) slot];
+    }
+    return settings;
+}
+
+void GravProc::setOscillatorSlotSettings (int slot, const OscillatorSlotSettings& settings)
+{
+    for (int param = 0; param < OSC_PARAM_COUNT; ++param)
+        if (auto* parameter = apvts.getParameter (oscillatorParamID (slot, param)))
+            parameter->setValueNotifyingHost (parameter->convertTo0to1 (settings.parameters[(size_t) param]));
+    samplePointers[(size_t) slot].store (settings.sample, std::memory_order_release);
+    const std::lock_guard<std::mutex> lock (sampleMutex);
+    samplePaths[(size_t) slot] = settings.samplePath;
+}
+
+void GravProc::resetOscillatorSlotSettings (int slot)
+{
+    OscillatorSlotSettings settings;
+    for (int param = 0; param < OSC_PARAM_COUNT; ++param)
+        settings.parameters[(size_t) param] = kOscillatorParamSpecs[param].df;
+    setOscillatorSlotSettings (slot, settings);
+}
+
+void GravProc::synchronizeOscillatorSlotSettings (const OscillatorRackState& before,
+                                                   const OscillatorRackState& after,
+                                                   int duplicateTargetId,
+                                                   int duplicateSourceId)
+{
+    std::array<OscillatorSlotSettings, OscillatorRackState::maxSlots> oldSettings {};
+    for (size_t i = 0; i < before.count; ++i)
+        oldSettings[i] = getOscillatorSlotSettings ((int) i);
+
+    for (size_t newIndex = 0; newIndex < after.count; ++newIndex)
+    {
+        int oldIndex = -1;
+        for (size_t i = 0; i < before.count; ++i)
+            if (before.slots[i].id == after.slots[newIndex].id)
+            {
+                oldIndex = (int) i;
+                break;
+            }
+        if (oldIndex < 0 && after.slots[newIndex].id == duplicateTargetId)
+            for (size_t i = 0; i < before.count; ++i)
+                if (before.slots[i].id == duplicateSourceId)
+                {
+                    oldIndex = (int) i;
+                    break;
+                }
+        if (oldIndex >= 0)
+            setOscillatorSlotSettings ((int) newIndex, oldSettings[(size_t) oldIndex]);
+        else
+            resetOscillatorSlotSettings ((int) newIndex);
+    }
+    for (size_t i = after.count; i < OscillatorRackState::maxSlots; ++i)
+        resetOscillatorSlotSettings ((int) i);
 }
 
 void GravProc::prepareToPlay (double sampleRate, int samplesPerBlock)
@@ -141,12 +248,41 @@ void GravProc::setPreset (int index)
     for (int i = 0; i < P_COUNT; ++i)
         if (auto* p = apvts.getParameter (kSpecs[i].id))
             p->setValueNotifyingHost (p->convertTo0to1 (vals[(size_t) i]));
+
+    syncLegacyOscillatorParameters();
+}
+
+void GravProc::syncLegacyOscillatorParameters()
+{
+    const auto set = [this] (int slot, int param, int legacyParam, float scale = 1.f, float offset = 0.f)
+    {
+        const float value = raw[legacyParam]->load (std::memory_order_relaxed) * scale + offset;
+        if (auto* parameter = apvts.getParameter (oscillatorParamID (slot, param)))
+            parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
+    };
+    set (0, OP_LEVEL, A_LEVEL);
+    set (0, OP_OCT, A_OCT);
+    set (0, OP_SEMI, A_SEMI);
+    set (0, OP_FINE, A_FINE);
+    set (0, OP_WAVE, A_WAVE);
+    set (0, OP_WARP, A_WARP);
+    set (0, OP_UNISON, A_UNI);
+    set (0, OP_DETUNE, A_DETUNE);
+    set (0, OP_SPREAD, A_SPREAD);
+    set (3, OP_LEVEL, B_LEVEL);
+    set (3, OP_OCT, B_OCT);
+    set (3, OP_WAVE, B_PULL, 1.f / 19.7f, -0.3f / 19.7f);
+    set (3, OP_WARP, B_CHAOS);
+    set (3, OP_DETUNE, B_BRIGHT);
+    set (3, OP_SPREAD, B_SWIRL);
+    set (4, OP_LEVEL, SUB_LEVEL);
 }
 
 void GravProc::getStateInformation (juce::MemoryBlock& dest)
 {
     auto state = apvts.copyState();
     state.setProperty ("preset", currentPreset.load(), nullptr);
+    state.setProperty ("rackVersion", 2, nullptr);
     const auto rackState = rack.getDesiredState();
     state.setProperty ("rackCount", (int) rackState.count, nullptr);
     state.setProperty ("rackNextId", (int) rackState.nextId, nullptr);
@@ -156,6 +292,12 @@ void GravProc::getStateInformation (juce::MemoryBlock& dest)
         state.setProperty (prefix + "Id", (int) rackState.slots[i].id, nullptr);
         state.setProperty (prefix + "Kind", (int) rackState.slots[i].kind, nullptr);
         state.setProperty (prefix + "Enabled", rackState.slots[i].enabled, nullptr);
+    }
+    {
+        const std::lock_guard<std::mutex> lock (sampleMutex);
+        for (size_t i = 0; i < samplePaths.size(); ++i)
+            if (samplePaths[i].isNotEmpty())
+                state.setProperty ("oscSample" + juce::String ((int) i), samplePaths[i], nullptr);
     }
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
 }
@@ -167,6 +309,7 @@ void GravProc::setStateInformation (const void* data, int size)
         {
             auto vt = juce::ValueTree::fromXml (*xml);
             currentPreset = (int) vt.getProperty ("preset", 0);
+            const int rackVersion = (int) vt.getProperty ("rackVersion", 1);
             if (vt.hasProperty ("rackCount"))
             {
                 OscillatorRackState rackState;
@@ -178,12 +321,14 @@ void GravProc::setStateInformation (const void* data, int size)
                 {
                     rackState.count = (uint8_t) count;
                     rackState.nextId = (uint8_t) nextId;
-                    for (size_t i = 0; i < OscillatorRackState::maxSlots; ++i)
+                    for (size_t i = 0; i < (size_t) count; ++i)
                     {
                         const auto prefix = "rackSlot" + juce::String ((int) i);
                         const int id = (int) vt.getProperty (prefix + "Id", -1);
-                        const int kind = (int) vt.getProperty (prefix + "Kind", -1);
-                        valid = valid && id >= 0 && id <= 255 && kind >= 0 && kind <= 1
+                        int kind = (int) vt.getProperty (prefix + "Kind", -1);
+                        if (rackVersion < 2 && kind == 1)
+                            kind = (int) OscillatorKind::gravity;
+                        valid = valid && id >= 0 && id <= 255 && kind >= 0 && kind <= 4
                              && vt.hasProperty (prefix + "Enabled");
                         if (! valid)
                             break;
@@ -198,7 +343,112 @@ void GravProc::setStateInformation (const void* data, int size)
             else if (! rack.restore (OscillatorRackState()))
                 juce::Logger::writeToLog ("CORE//SYNTH: could not queue the default oscillator rack state");
             apvts.replaceState (vt);
+            if (rackVersion < 2)
+                syncLegacyOscillatorParameters();
+            {
+                const std::lock_guard<std::mutex> lock (sampleMutex);
+                for (auto& samplePath : samplePaths)
+                    samplePath.clear();
+                for (auto& sample : samplePointers)
+                    sample.store (nullptr, std::memory_order_release);
+            }
+            for (int i = 0; i < (int) OscillatorRackState::maxSlots; ++i)
+            {
+                const auto path = vt.getProperty ("oscSample" + juce::String (i)).toString();
+                if (path.isNotEmpty())
+                {
+                    juce::String error;
+                    if (! loadOscillatorSample (i, juce::File (path), error))
+                        juce::Logger::writeToLog ("CORE//SYNTH: could not restore sample for OSC "
+                                                  + juce::String (i + 1) + ": " + error);
+                }
+            }
         }
+}
+
+bool GravProc::loadOscillatorSample (int slot, const juce::File& file, juce::String& error)
+{
+    constexpr int64_t maxRetainedBytes = 128LL * 1024LL * 1024LL;
+    constexpr double maxDurationSeconds = 120.0;
+    const std::lock_guard<std::mutex> loadLock (sampleLoadMutex);
+    if (slot < 0 || slot >= (int) OscillatorRackState::maxSlots)
+    {
+        error = "Invalid oscillator slot.";
+        return false;
+    }
+    if (! file.existsAsFile())
+    {
+        error = "The selected file does not exist.";
+        return false;
+    }
+
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    if (reader == nullptr)
+    {
+        error = "Unsupported or unreadable audio file.";
+        return false;
+    }
+    if (reader->sampleRate <= 0.0 || reader->numChannels == 0 || reader->lengthInSamples <= 0)
+    {
+        error = "The audio file has no readable samples.";
+        return false;
+    }
+
+    const auto frameLimit = (int64_t) (reader->sampleRate * maxDurationSeconds);
+    const int frames = (int) juce::jmin (reader->lengthInSamples, frameLimit);
+    const int64_t allocationBytes = (int64_t) frames * 2 * (int64_t) sizeof (float);
+    {
+        const std::lock_guard<std::mutex> lock (sampleMutex);
+        if (allocationBytes > maxRetainedBytes - retainedSampleBytes)
+        {
+            error = "Loaded sample memory is limited to 128 MiB per plugin instance.";
+            return false;
+        }
+    }
+
+    auto sample = std::make_unique<SampleData>();
+    sample->sampleRate = reader->sampleRate;
+    sample->audio.setSize (2, frames);
+    sample->audio.clear();
+    if (! reader->read (&sample->audio, 0, frames, 0, true, reader->numChannels > 1))
+    {
+        error = "The audio file could not be decoded.";
+        return false;
+    }
+    if (reader->numChannels == 1)
+        sample->audio.copyFrom (1, 0, sample->audio, 0, 0, frames);
+
+    const auto* sampleAddress = sample.get();
+    {
+        const std::lock_guard<std::mutex> lock (sampleMutex);
+        if (allocationBytes > maxRetainedBytes - retainedSampleBytes)
+        {
+            error = "Loaded sample memory is limited to 128 MiB per plugin instance.";
+            return false;
+        }
+        retainedSamples.push_back (std::move (sample));
+        retainedSampleBytes += allocationBytes;
+        samplePaths[(size_t) slot] = file.getFullPathName();
+        samplePointers[(size_t) slot].store (sampleAddress, std::memory_order_release);
+    }
+    return true;
+}
+
+juce::String GravProc::getOscillatorSampleName (int slot) const
+{
+    if (slot < 0 || slot >= (int) samplePaths.size())
+        return {};
+    const std::lock_guard<std::mutex> lock (sampleMutex);
+    return samplePaths[(size_t) slot].isNotEmpty()
+         ? juce::File (samplePaths[(size_t) slot]).getFileName()
+         : juce::String ("LOAD SAMPLE");
+}
+
+const SampleData* GravProc::getOscillatorSample (int slot) const noexcept
+{
+    if (slot < 0 || slot >= (int) samplePointers.size())
+        return nullptr;
+    return samplePointers[(size_t) slot].load (std::memory_order_acquire);
 }
 
 juce::AudioProcessorEditor* GravProc::createEditor() { return new GravEditor (*this); }

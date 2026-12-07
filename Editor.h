@@ -184,7 +184,8 @@ struct Knob : public juce::Component
     juce::Label l;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att;
 
-    Knob (juce::AudioProcessorValueTreeState& a, int idx, const juce::String& name)
+    Knob (juce::AudioProcessorValueTreeState& a, const juce::String& parameterID,
+          const juce::String& name, double defaultValue)
     {
         s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -197,9 +198,11 @@ struct Knob : public juce::Component
         l.setColour (juce::Label::textColourId, pal::dim);
         l.setInterceptsMouseClicks (false, false);
         addAndMakeVisible (l);
-        att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (a, kSpecs[idx].id, s);
-        s.setDoubleClickReturnValue (true, kSpecs[idx].df);
+        att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (a, parameterID, s);
+        s.setDoubleClickReturnValue (true, defaultValue);
     }
+    Knob (juce::AudioProcessorValueTreeState& a, int idx, const juce::String& name)
+        : Knob (a, kSpecs[idx].id, name, kSpecs[idx].df) {}
     void resized() override
     {
         auto r = getLocalBounds();
@@ -214,12 +217,15 @@ struct Choice : public juce::Component
 {
     juce::ComboBox cb;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> att;
-    Choice (juce::AudioProcessorValueTreeState& a, int idx)
+    Choice (juce::AudioProcessorValueTreeState& a, const juce::String& parameterID,
+            const juce::String& choices)
     {
-        cb.addItemList (juce::StringArray::fromTokens (kSpecs[idx].choices, "|", ""), 1);
+        cb.addItemList (juce::StringArray::fromTokens (choices, "|", ""), 1);
         addAndMakeVisible (cb);
-        att = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (a, kSpecs[idx].id, cb);
+        att = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (a, parameterID, cb);
     }
+    Choice (juce::AudioProcessorValueTreeState& a, int idx)
+        : Choice (a, kSpecs[idx].id, kSpecs[idx].choices) {}
     void resized() override { cb.setBounds (getLocalBounds()); }
 };
 
@@ -390,6 +396,57 @@ struct WaveView : public juce::Component, private juce::Timer
     }
 };
 
+struct FilterResponseView : public juce::Component, private juce::Timer
+{
+    juce::AudioProcessorValueTreeState& parameters;
+    explicit FilterResponseView (juce::AudioProcessorValueTreeState& state) : parameters (state)
+    {
+        startTimerHz (12);
+    }
+    void timerCallback() override { repaint(); }
+    void paint (juce::Graphics&) override;
+};
+
+class OscillatorModuleStrip : public juce::Component, private juce::Timer
+{
+    struct ModuleCard : public juce::Component
+    {
+        GravProc& processor;
+        const int index;
+        juce::ComboBox kind;
+        juce::ToggleButton enabled { "ON" }, filterSend { "FILTER" }, loop { "LOOP" };
+        juce::TextButton sampleButton { "LOAD SAMPLE" };
+        std::array<std::unique_ptr<Knob>, OSC_PARAM_COUNT> knobs;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> filterAttachment, loopAttachment;
+        std::unique_ptr<juce::FileChooser> chooser;
+        std::array<int, OSC_PARAM_COUNT> visibleParams {};
+        int visibleParamCount = 0;
+        OscillatorKind currentKind = OscillatorKind::wavetable;
+        juce::String sampleStatus;
+
+        ModuleCard (GravProc&, int);
+        void refresh (const OscillatorSlot*);
+        void paint (juce::Graphics&) override;
+        void resized() override;
+        void updateVisibleControls();
+        void showSampleChooser();
+    };
+
+public:
+    explicit OscillatorModuleStrip (GravProc&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    GravProc& processor;
+    juce::Viewport viewport;
+    juce::Component content;
+    std::array<std::unique_ptr<ModuleCard>, OscillatorRackState::maxSlots> cards;
+    int displayedCount = 0;
+    void timerCallback() override;
+    void refreshRack();
+};
+
 struct EnvelopePreview : public juce::Component, private juce::Timer
 {
     juce::AudioProcessorValueTreeState& parameters;
@@ -489,9 +546,9 @@ private:
     juce::OwnedArray<juce::Component> owned;
     juce::OwnedArray<Panel> panels;
 
-    GravityView viz;
     MatrixView matrix;
-    WaveView wave;
+    FilterResponseView filterResponse;
+    OscillatorModuleStrip oscillatorModules;
     EnvelopePreview envelopes;
     juce::Component pages[3];
     juce::TextButton tabs[3], prevBtn, nextBtn, presetBtn, rackBtn, aboutBtn;

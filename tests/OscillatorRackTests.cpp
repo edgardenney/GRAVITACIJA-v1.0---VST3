@@ -17,9 +17,12 @@ namespace
     {
         OscillatorRack rack;
         auto state = rack.getDesiredState();
-        if (! expect (state.count == 2, "rack starts with two oscillator slots")
+        if (! expect (state.count == 5, "rack starts with five oscillator modules")
             || ! expect (state.slots[0].kind == OscillatorKind::wavetable, "first slot is wavetable")
-            || ! expect (state.slots[1].kind == OscillatorKind::gravity, "second slot is gravity")
+            || ! expect (state.slots[1].kind == OscillatorKind::sampler, "second slot is sampler")
+            || ! expect (state.slots[2].kind == OscillatorKind::granular, "third slot is granular")
+            || ! expect (state.slots[3].kind == OscillatorKind::gravity, "fourth slot is gravity")
+            || ! expect (state.slots[4].kind == OscillatorKind::bass, "fifth slot is bass")
             || ! expect (! rack.hasPendingChanges(), "initial rack state is applied"))
             return false;
 
@@ -28,15 +31,15 @@ namespace
         if (! expect (rack.hasPendingChanges(), "queued edits are distinguished from applied audio state"))
             return false;
         state = rack.getDesiredState();
-        if (! expect (state.count == 3, "duplicate increases slot count")
+        if (! expect (state.count == 6, "duplicate increases slot count")
             || ! expect (state.slots[1].kind == state.slots[0].kind, "duplicate copies oscillator kind")
             || ! expect (state.slots[1].id != state.slots[0].id, "duplicate receives a unique id"))
             return false;
 
-        if (! expect (rack.moveSlot (2, 0), "move slot to the top"))
+        if (! expect (rack.moveSlot (3, 0), "move slot to the top"))
             return false;
         state = rack.getDesiredState();
-        if (! expect (state.slots[0].kind == OscillatorKind::gravity, "move preserves slot identity and kind")
+        if (! expect (state.slots[0].kind == OscillatorKind::granular, "move preserves slot identity and kind")
             || ! expect (rack.setEnabled (0, false), "disable slot")
             || ! expect (rack.setKind (1, OscillatorKind::gravity), "change slot type"))
             return false;
@@ -45,12 +48,13 @@ namespace
         const auto applied = rack.getAppliedState();
         const auto& appliedTopology = rack.getAudioState();
         const auto mix = applied.mix;
-        if (! expect (applied.count == 3, "audio thread applies the latest queued topology")
+        if (! expect (applied.count == 6, "audio thread applies the latest queued topology")
             || ! expect (! rack.hasPendingChanges(), "pending state clears after audio applies the topology")
             || ! expect (! appliedTopology.slots[0].enabled, "applied enabled state matches the queued state")
             || ! expect (appliedTopology.slots[1].kind == OscillatorKind::gravity,
                          "applied type matches the queued state")
-            || ! expect (mix.wavetableSlots == 1 && mix.gravitySlots == 1,
+            || ! expect (mix.wavetableSlots == 1 && mix.samplerSlots == 1
+                         && mix.granularSlots == 0 && mix.gravitySlots == 2 && mix.bassSlots == 1,
                          "the audio mix counts only enabled slots of each source type"))
             return false;
 

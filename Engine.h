@@ -95,6 +95,12 @@ private:
 
 inline const WaveTable& wavetable() { static WaveTable t; return t; }
 
+struct SampleData
+{
+    juce::AudioBuffer<float> audio;
+    double sampleRate = 44100.0;
+};
+
 // ------------------------------------------------------------------ filter
 struct SVF
 {
@@ -128,10 +134,14 @@ class GravVoice : public juce::SynthesiserVoice
 {
 public:
     GravVoice (juce::AudioProcessorValueTreeState& s, SharedViz& vz,
-               std::atomic<float>& wh, std::atomic<float>& bd, const OscillatorRack& oscillatorRack)
-        : viz (vz), wheel (wh), bend (bd), rack (oscillatorRack)
+               std::atomic<float>& wh, std::atomic<float>& bd, const OscillatorRack& oscillatorRack,
+               const std::array<std::atomic<const SampleData*>, OscillatorRackState::maxSlots>& sampleSources)
+        : viz (vz), wheel (wh), bend (bd), rack (oscillatorRack), samples (sampleSources)
     {
         for (int i = 0; i < P_COUNT; ++i) raw[i] = s.getRawParameterValue (kSpecs[i].id);
+        for (size_t slot = 0; slot < OscillatorRackState::maxSlots; ++slot)
+            for (int param = 0; param < OSC_PARAM_COUNT; ++param)
+                rawOsc[slot][(size_t) param] = s.getRawParameterValue (oscillatorParamID ((int) slot, param));
     }
 
     bool canPlaySound (juce::SynthesiserSound* s) override { return dynamic_cast<GravSound*> (s) != nullptr; }
@@ -143,13 +153,25 @@ public:
         freq = juce::MidiMessage::getMidiNoteInHertz (midiNote);
         vel = velocity;
         ctr = 0;
-        rackWaveGain = rackGravityGain = 0.f;
         rnd = rng.nextFloat() * 2.f - 1.f;
-        for (int u = 0; u < MAXU; ++u) phA[u] = rng.nextFloat();
-        for (int i = 0; i < 16; ++i)
+        for (size_t slot = 0; slot < OscillatorRackState::maxSlots; ++slot)
         {
-            px[i] = rng.nextFloat() * 4.f - 2.f; py[i] = rng.nextFloat() * 4.f - 2.f;
-            vx[i] = vy[i] = 0.f; phB[i] = 0.f; ampS[i] = 0.f; ampT[i] = 0.f; spd[i] = 0.f; incB[i] = 0.f;
+            for (int u = 0; u < MAXU; ++u)
+                oscPhase[slot][u] = std::fmod (oscV[slot][OP_PHASE] + (float) u / (float) MAXU * 0.01f, 1.f);
+            samplePosition[slot] = 0.0;
+            samplerFinished[slot] = false;
+            grainClock[slot] = 0.0;
+            for (int grain = 0; grain < GRAINS; ++grain)
+                grains[slot][grain] = {};
+            for (int particle = 0; particle < 16; ++particle)
+            {
+                gravityX[slot][particle] = rng.nextFloat() * 4.f - 2.f;
+                gravityY[slot][particle] = rng.nextFloat() * 4.f - 2.f;
+                gravityVx[slot][particle] = gravityVy[slot][particle] = 0.f;
+                gravityPhase[slot][particle] = 0.f;
+                gravityAmp[slot][particle] = gravityTarget[slot][particle] = 0.f;
+            }
+            lastSample[slot] = nullptr;
         }
         subPh = 0.f; lph[0] = lph[1] = 0.f; lsh[0] = lsh[1] = 0.f; env2 = 0.f; energy = 0.f;
         fl = SVF(); fr = SVF();
@@ -176,8 +198,6 @@ public:
         modEnv.setParameters ({ v[ME_A], v[ME_D], v[ME_S], v[ME_R] });
 
         const auto& rackState = rack.getAudioState();
-        const auto rackMix = countEnabledOscillators (rackState);
-
         const WaveTable& wt = wavetable();
         float* L = out.getWritePointer (0, start);
         float* R = out.getNumChannels() > 1 ? out.getWritePointer (1, start) : nullptr;
@@ -186,85 +206,183 @@ public:
         for (int s = 0; s < num; ++s)
         {
             if (ctr-- <= 0) { ctr = CTRL; controlTick(); }
-            rackWaveGain += ((float) rackMix.wavetableSlots - rackWaveGain) * 0.0025f;
-            rackGravityGain += ((float) rackMix.gravitySlots - rackGravityGain) * 0.0025f;
-
-            float aL = 0.f, aR = 0.f;
-            for (int u = 0; u < nUni; ++u)
-            {
-                const float p = phA[u];
-                const float pw = warp > 0.001f ? std::pow (p, 1.f + 3.f * warp) : p;
-                const float w = wt.read (lvl[u], wtpos, pw);
-                aL += w * gL[u]; aR += w * gR[u];
-                phA[u] += incA[u];
-                if (phA[u] >= 1.f) phA[u] -= 1.f;
-            }
-            aL *= aLevel * uniNorm; aR *= aLevel * uniNorm;
-
-            float bm = 0.f;
-            if (bLevel > 0.001f)
-            {
-                for (int i = 0; i < 16; ++i)
-                {
-                    bm += std::sin (phB[i]) * ampS[i];
-                    ampS[i] += (ampT[i] - ampS[i]) * 0.01f;
-                    phB[i] += incB[i];
-                    if (phB[i] > twoPi) phB[i] -= twoPi;
-                }
-                bm *= bLevel * 0.5f;
-            }
-
+            bool hasBassModule = false;
+            for (int slot = 0; slot < rackState.count; ++slot)
+                hasBassModule = hasBassModule || rackState.slots[(size_t) slot].kind == OscillatorKind::bass;
             float sub = 0.f;
-            if (subLevel > 0.001f)
+            if (! hasBassModule && subLevel > 0.001f)
             {
                 sub = std::sin (subPh) * subLevel * 0.6f;
                 subPh += incSub; if (subPh > twoPi) subPh -= twoPi;
             }
             const float nz = noiseLevel > 0.001f ? (rng.nextFloat() * 2.f - 1.f) * noiseLevel * 0.5f : 0.f;
 
-            float xl = aL * rackWaveGain + bm * rackGravityGain + sub + nz;
-            float xr = aR * rackWaveGain + bm * rackGravityGain + sub + nz;
-            if (drive > 0.001f) { xl = std::tanh (xl * dg) * dgc; xr = std::tanh (xr * dg) * dgc; }
-
-            const float yl = fl.process (xl, fa1, fa2, fa3, fk, ftype) * fcomp;
-            const float yr = fr.process (xr, fa1, fa2, fa3, fk, ftype) * fcomp;
+            float dryL = sub + nz, dryR = dryL, sendL = 0.f, sendR = 0.f;
+            for (int slot = 0; slot < rackState.count; ++slot)
+            {
+                const auto& module = rackState.slots[(size_t) slot];
+                if (! module.enabled)
+                    continue;
+                const auto type = module.kind;
+                const float level = runtimeLevel[(size_t) slot];
+                const float pan = oscV[(size_t) slot][OP_PAN];
+                float signal = 0.f;
+                float moduleL = 0.f, moduleR = 0.f;
+                if (type == OscillatorKind::wavetable)
+                {
+                    const int count = juce::jlimit (1, MAXU, (int) oscV[(size_t) slot][OP_UNISON]);
+                    const float norm = 1.f / std::sqrt ((float) count);
+                    for (int u = 0; u < count; ++u)
+                    {
+                        float phase = oscPhase[(size_t) slot][u];
+                        const float warped = runtimeWarp[(size_t) slot] > 0.001f
+                            ? std::pow (phase, 1.f + 3.f * runtimeWarp[(size_t) slot]) : phase;
+                        const float wave = wt.read (oscLevel[(size_t) slot][u],
+                                                    runtimeWave[(size_t) slot], warped);
+                        const float spread = count > 1
+                            ? ((float) u / (float) (count - 1) * 2.f - 1.f) * oscV[(size_t) slot][OP_SPREAD]
+                            : 0.f;
+                        const float voicePan = juce::jlimit (-1.f, 1.f, pan + spread);
+                        moduleL += wave * std::sqrt (0.5f * (1.f - voicePan));
+                        moduleR += wave * std::sqrt (0.5f * (1.f + voicePan));
+                        phase += oscIncrement[(size_t) slot][u];
+                        if (phase >= 1.f) phase -= 1.f;
+                        oscPhase[(size_t) slot][u] = phase;
+                    }
+                    moduleL *= norm;
+                    moduleR *= norm;
+                }
+                else if (type == OscillatorKind::sampler)
+                    signal = renderSampler ((size_t) slot);
+                else if (type == OscillatorKind::granular)
+                    signal = renderGranular ((size_t) slot);
+                else if (type == OscillatorKind::gravity)
+                    signal = renderGravity ((size_t) slot);
+                else if (type == OscillatorKind::bass)
+                {
+                    float phase = oscPhase[(size_t) slot][0];
+                    signal = bassWave (phase, (int) oscV[(size_t) slot][OP_BASS_SHAPE],
+                                       oscIncrement[(size_t) slot][0]);
+                    phase += oscIncrement[(size_t) slot][0];
+                    if (phase >= 1.f) phase -= 1.f;
+                    oscPhase[(size_t) slot][0] = phase;
+                }
+                if (type != OscillatorKind::wavetable)
+                {
+                    moduleL = signal * std::sqrt (0.5f * (1.f - pan));
+                    moduleR = signal * std::sqrt (0.5f * (1.f + pan));
+                }
+                const float left = moduleL * level;
+                const float right = moduleR * level;
+                if (oscV[(size_t) slot][OP_FILTER] >= 0.5f)
+                {
+                    sendL += left;
+                    sendR += right;
+                }
+                else
+                {
+                    dryL += left;
+                    dryR += right;
+                }
+            }
+            float xl = dryL, xr = dryR;
+            float flInL = sendL, flInR = sendR;
+            if (drive > 0.001f)
+            {
+                flInL = std::tanh (flInL * dg) * dgc;
+                flInR = std::tanh (flInR * dg) * dgc;
+            }
+            xl += fl.process (flInL, fa1, fa2, fa3, fk, ftype) * fcomp;
+            xr += fr.process (flInR, fa1, fa2, fa3, fk, ftype) * fcomp;
 
             const float e = ampEnv.getNextSample();
             env2 = modEnv.getNextSample();
             if (! ampEnv.isActive()) { clearCurrentNote(); break; }
 
             const float g = e * gain;
-            L[s] += yl * g;
-            if (R != nullptr) R[s] += yr * g;
+            L[s] += xl * g;
+            if (R != nullptr) R[s] += xr * g;
         }
     }
 
 private:
-    static constexpr int CTRL = 16, MAXU = 7;
+    static constexpr int CTRL = 16, MAXU = 7, GRAINS = 8;
+
+    struct Grain
+    {
+        double position = 0.0;
+        int age = 0, length = 0;
+        bool active = false;
+    };
 
     SharedViz& viz;
     std::atomic<float>& wheel;
     std::atomic<float>& bend;
     const OscillatorRack& rack;
+    const std::array<std::atomic<const SampleData*>, OscillatorRackState::maxSlots>& samples;
     const std::atomic<float>* raw[P_COUNT];
+    std::array<std::array<const std::atomic<float>*, OSC_PARAM_COUNT>,
+               OscillatorRackState::maxSlots> rawOsc {};
+    float oscV[OscillatorRackState::maxSlots][OSC_PARAM_COUNT] = {};
+    float runtimeLevel[OscillatorRackState::maxSlots] = {};
+    float runtimeWave[OscillatorRackState::maxSlots] = {};
+    float runtimeWarp[OscillatorRackState::maxSlots] = {};
+    float runtimeDetune[OscillatorRackState::maxSlots] = {};
+    float runtimeGravityPull[OscillatorRackState::maxSlots] = {};
+    float runtimeGravityChaos[OscillatorRackState::maxSlots] = {};
+    float runtimeGravityBright[OscillatorRackState::maxSlots] = {};
+    float runtimeGravitySwirl[OscillatorRackState::maxSlots] = {};
+    const SampleData* oscSample[OscillatorRackState::maxSlots] = {};
+    const SampleData* lastSample[OscillatorRackState::maxSlots] = {};
+    float oscPhase[OscillatorRackState::maxSlots][MAXU] = {};
+    float oscIncrement[OscillatorRackState::maxSlots][MAXU] = {};
+    int oscLevel[OscillatorRackState::maxSlots][MAXU] = {};
+    float sampleIncrement[OscillatorRackState::maxSlots] = {};
+    double samplePosition[OscillatorRackState::maxSlots] = {};
+    bool samplerFinished[OscillatorRackState::maxSlots] = {};
+    double grainClock[OscillatorRackState::maxSlots] = {};
+    Grain grains[OscillatorRackState::maxSlots][GRAINS] = {};
+    int nextGrain[OscillatorRackState::maxSlots] = {};
+    float gravityX[OscillatorRackState::maxSlots][16] = {};
+    float gravityY[OscillatorRackState::maxSlots][16] = {};
+    float gravityVx[OscillatorRackState::maxSlots][16] = {};
+    float gravityVy[OscillatorRackState::maxSlots][16] = {};
+    float gravityPhase[OscillatorRackState::maxSlots][16] = {};
+    float gravityIncrement[OscillatorRackState::maxSlots][16] = {};
+    float gravityAmp[OscillatorRackState::maxSlots][16] = {};
+    float gravityTarget[OscillatorRackState::maxSlots][16] = {};
     float v[P_COUNT] = {};
     juce::Random rng;
     juce::ADSR ampEnv, modEnv;
     SVF fl, fr;
 
-    int noteNum = 60, ctr = 0, nUni = 1, ftype = 0;
+    int noteNum = 60, ctr = 0, ftype = 0;
     double freq = 440.0;
-    float vel = 1.f, rnd = 0.f, env2 = 0.f, energy = 0.f, rackWaveGain = 0.f, rackGravityGain = 0.f;
-    float phA[MAXU] = {}, incA[MAXU] = {}, gL[MAXU] = {}, gR[MAXU] = {};
-    int lvl[MAXU] = {};
-    float px[16] = {}, py[16] = {}, vx[16] = {}, vy[16] = {}, phB[16] = {}, incB[16] = {},
-          ampS[16] = {}, ampT[16] = {}, spd[16] = {};
+    float vel = 1.f, rnd = 0.f, env2 = 0.f, energy = 0.f;
     float subPh = 0.f, incSub = 0.f, lph[2] = {}, lsh[2] = {};
-    float wtpos = 0.f, warp = 0.f, aLevel = 0.f, bLevel = 0.f, subLevel = 0.f, noiseLevel = 0.f,
-          drive = 0.f, dg = 1.f, dgc = 1.f, gain = 0.f, uniNorm = 1.f,
+    float subLevel = 0.f, noiseLevel = 0.f, drive = 0.f, dg = 1.f, dgc = 1.f, gain = 0.f,
           fa1 = 0.f, fa2 = 0.f, fa3 = 0.f, fk = 1.f, fcomp = 1.f;
 
-    void refreshParams() { for (int i = 0; i < P_COUNT; ++i) v[i] = raw[i]->load(); }
+    void refreshParams()
+    {
+        for (int i = 0; i < P_COUNT; ++i)
+            v[i] = raw[i]->load (std::memory_order_relaxed);
+        for (size_t slot = 0; slot < OscillatorRackState::maxSlots; ++slot)
+        {
+            for (int param = 0; param < OSC_PARAM_COUNT; ++param)
+                oscV[slot][param] = rawOsc[slot][(size_t) param]->load (std::memory_order_relaxed);
+            oscSample[slot] = samples[slot].load (std::memory_order_acquire);
+            if (oscSample[slot] != lastSample[slot])
+            {
+                lastSample[slot] = oscSample[slot];
+                samplePosition[slot] = -1.0;
+                samplerFinished[slot] = false;
+                grainClock[slot] = 0.0;
+                for (int grain = 0; grain < GRAINS; ++grain)
+                    grains[slot][grain].active = false;
+            }
+        }
+    }
 
     static float cl (float x, float a, float b) { return juce::jlimit (a, b, x); }
 
@@ -307,10 +425,6 @@ private:
                 mod[d] += src[s] * v[MS1_AMT + 3 * i];
         }
 
-        wtpos = cl (v[A_WAVE] + mod[DST_WTPOS], 0.f, 1.f);
-        warp = cl (v[A_WARP] + mod[DST_WARP], 0.f, 1.f);
-        aLevel = cl (v[A_LEVEL] + mod[DST_ALEVEL], 0.f, 1.f);
-        bLevel = cl (v[B_LEVEL] + mod[DST_BLEVEL], 0.f, 1.f);
         subLevel = v[SUB_LEVEL]; noiseLevel = v[NOISE_LEVEL];
         drive = cl (v[F_DRIVE] + mod[DST_DRIVE], 0.f, 1.f);
         dg = 1.f + drive * 8.f; dgc = (1.f + drive * 1.5f) / dg;
@@ -329,63 +443,242 @@ private:
         fcomp = 1.f - 0.35f * res;
         ftype = (int) v[F_TYPE];
 
-        // oscillator A (wavetable + unison)
-        const float semis = v[A_OCT] * 12.f + v[A_SEMI] + v[A_FINE] / 100.f + pitchMod;
-        const float frA = (float) freq * std::pow (2.f, semis / 12.f);
-        nUni = juce::jlimit (1, MAXU, (int) v[A_UNI]);
-        uniNorm = 1.f / std::sqrt ((float) nUni);
-        const float det = cl (v[A_DETUNE] + mod[DST_DETUNE] * 0.5f, 0.f, 1.f);
-        for (int u = 0; u < nUni; ++u)
-        {
-            const float pos = nUni > 1 ? ((float) u / (float) (nUni - 1)) * 2.f - 1.f : 0.f;
-            const float f = juce::jmin (frA * std::pow (2.f, pos * det * 60.f / 1200.f), 0.49f * sr);
-            incA[u] = f / sr;
-            const int maxH = (int) (0.45f * sr / juce::jmax (f, 1.f));
-            int l = 0;
-            while (l < WaveTable::LEVELS - 1 && (1024 >> l) > maxH) ++l;
-            lvl[u] = l;
-            const float ang = (pos * v[A_SPREAD] + 1.f) * 0.7853982f;
-            gL[u] = std::cos (ang); gR[u] = std::sin (ang);
-        }
         incSub = 6.2831853f * (float) freq * 0.5f * std::pow (2.f, pitchMod / 12.f) / sr;
 
-        // oscillator B: the gravity engine
-        const float pull = juce::jmax (0.3f, v[B_PULL] + mod[DST_GPULL] * 10.f);
-        const float chaos = cl (v[B_CHAOS] + mod[DST_GCHAOS], 0.f, 1.f);
-        const float bright = cl (v[B_BRIGHT] + mod[DST_GBRIGHT], 0.f, 1.f);
-        const float frB = (float) freq * std::pow (2.f, (v[B_OCT] * 12.f + pitchMod) / 12.f);
-        gravityStep (pull, chaos, bright, v[B_SWIRL], frB, sr);
-
-        for (int i = 0; i < 16; ++i)
+        const auto& activeRack = rack.getAudioState();
+        bool visualisedGravity = false;
+        float gravityEnergy = 0.f;
+        for (int slot = 0; slot < activeRack.count; ++slot)
         {
-            viz.x[i].store (px[i]); viz.y[i].store (py[i]); viz.a[i].store (ampT[i] * 2.f);
+            const auto& module = activeRack.slots[(size_t) slot];
+            if (! module.enabled)
+                continue;
+            const size_t index = (size_t) slot;
+            runtimeLevel[index] = cl (oscV[index][OP_LEVEL]
+                + (module.kind == OscillatorKind::wavetable ? mod[DST_ALEVEL]
+                   : (module.kind == OscillatorKind::gravity ? mod[DST_BLEVEL] : 0.f)), 0.f, 1.f);
+            runtimeWave[index] = cl (oscV[index][OP_WAVE] + mod[DST_WTPOS], 0.f, 1.f);
+            runtimeWarp[index] = cl (oscV[index][OP_WARP] + mod[DST_WARP], 0.f, 1.f);
+            runtimeDetune[index] = cl (oscV[index][OP_DETUNE] + mod[DST_DETUNE] * 0.5f, 0.f, 1.f);
+            runtimeGravityPull[index] = cl (oscV[index][OP_WAVE] + mod[DST_GPULL] * 0.5f, 0.f, 1.f);
+            runtimeGravityChaos[index] = cl (oscV[index][OP_WARP] + mod[DST_GCHAOS], 0.f, 1.f);
+            runtimeGravityBright[index] = cl (oscV[index][OP_DETUNE] + mod[DST_GBRIGHT], 0.f, 1.f);
+            runtimeGravitySwirl[index] = oscV[index][OP_SPREAD];
+            const float semis = oscV[index][OP_OCT] * 12.f + oscV[index][OP_SEMI]
+                              + oscV[index][OP_FINE] / 100.f + pitchMod;
+            const float baseFrequency = juce::jmin ((float) freq * std::pow (2.f, semis / 12.f),
+                                                     0.49f * sr);
+            if (module.kind == OscillatorKind::wavetable)
+            {
+                const int count = juce::jlimit (1, MAXU, (int) oscV[index][OP_UNISON]);
+                const float detune = runtimeDetune[index];
+                for (int u = 0; u < count; ++u)
+                {
+                    const float position = count > 1 ? (float) u / (float) (count - 1) * 2.f - 1.f : 0.f;
+                    const float oscillatorHz = juce::jmin (
+                        baseFrequency * std::pow (2.f, position * detune * 60.f / 1200.f), 0.49f * sr);
+                    oscIncrement[index][u] = oscillatorHz / sr;
+                    const int maxHarmonic = (int) (0.45f * sr / juce::jmax (oscillatorHz, 1.f));
+                    int mip = 0;
+                    while (mip < WaveTable::LEVELS - 1 && (1024 >> mip) > maxHarmonic) ++mip;
+                    oscLevel[index][u] = mip;
+                }
+            }
+            else
+                oscIncrement[index][0] = baseFrequency / sr;
+
+            if (module.kind == OscillatorKind::sampler || module.kind == OscillatorKind::granular)
+            {
+                const auto* sample = oscSample[index];
+                sampleIncrement[index] = sample != nullptr
+                    ? (float) (sample->sampleRate / juce::jmax (getSampleRate(), 1.0))
+                        * baseFrequency / 261.625565f
+                    : 0.f;
+            }
+            if (module.kind == OscillatorKind::gravity)
+            {
+                const float pull = 0.3f + runtimeGravityPull[index] * 19.7f;
+                const float chaos = runtimeGravityChaos[index];
+                const float bright = runtimeGravityBright[index];
+                const float swirl = runtimeGravitySwirl[index];
+                const float dt = (float) CTRL / sr * 60.f;
+                float slotEnergy = 0.f;
+                for (int particle = 0; particle < 16; ++particle)
+                {
+                    const float x = gravityX[index][particle], y = gravityY[index][particle];
+                    const float radiusSquared = x * x + y * y + 0.05f;
+                    const float radius = std::sqrt (radiusSquared);
+                    const float acceleration = pull * 0.5f / radiusSquared;
+                    gravityVx[index][particle] += (-x / radius * acceleration - y / radius * acceleration * swirl) * dt
+                                                  + (rng.nextFloat() - 0.5f) * chaos * 5.f * dt;
+                    gravityVy[index][particle] += (-y / radius * acceleration + x / radius * acceleration * swirl) * dt
+                                                  + (rng.nextFloat() - 0.5f) * chaos * 5.f * dt;
+                    gravityVx[index][particle] = juce::jlimit (-6.f, 6.f, gravityVx[index][particle] * 0.9985f);
+                    gravityVy[index][particle] = juce::jlimit (-6.f, 6.f, gravityVy[index][particle] * 0.9985f);
+                    gravityX[index][particle] += gravityVx[index][particle] * dt;
+                    gravityY[index][particle] += gravityVy[index][particle] * dt;
+                    if (std::abs (gravityX[index][particle]) > 2.f)
+                    {
+                        gravityVx[index][particle] = -gravityVx[index][particle];
+                        gravityX[index][particle] = juce::jlimit (-2.f, 2.f, gravityX[index][particle]);
+                    }
+                    if (std::abs (gravityY[index][particle]) > 2.f)
+                    {
+                        gravityVy[index][particle] = -gravityVy[index][particle];
+                        gravityY[index][particle] = juce::jlimit (-2.f, 2.f, gravityY[index][particle]);
+                    }
+                    const float speed = std::hypot (gravityVx[index][particle], gravityVy[index][particle]);
+                    slotEnergy += speed;
+                    const float partialHz = baseFrequency * (float) (particle + 1)
+                                          * (1.f + speed * chaos * 0.03f);
+                    gravityTarget[index][particle] = partialHz > 0.45f * sr ? 0.f
+                        : (1.f / (1.f + radius * 2.f))
+                            / std::pow ((float) (particle + 1), 1.1f - bright * 0.9f);
+                    gravityIncrement[index][particle] = 6.2831853f * partialHz / sr;
+                    if (! visualisedGravity)
+                    {
+                        viz.x[particle].store (gravityX[index][particle], std::memory_order_relaxed);
+                        viz.y[particle].store (gravityY[index][particle], std::memory_order_relaxed);
+                        viz.a[particle].store (gravityTarget[index][particle] * 2.f, std::memory_order_relaxed);
+                    }
+                }
+                gravityEnergy += slotEnergy;
+                visualisedGravity = true;
+            }
         }
+        energy = juce::jlimit (0.f, 1.f, gravityEnergy / 48.f);
     }
 
-    void gravityStep (float pull, float chaos, float bright, float swirl, float frB, float sr)
+    float renderSampler (size_t slot)
     {
-        const float dt = (float) CTRL / sr * 60.f;
-        float tot = 0.f;
-        for (int i = 0; i < 16; ++i)
+        const auto* sample = oscSample[slot];
+        if (sample == nullptr || samplerFinished[slot] || sample->audio.getNumSamples() < 2)
+            return 0.f;
+        const int frames = sample->audio.getNumSamples();
+        const int first = juce::jlimit (0, frames - 1, (int) (oscV[slot][OP_SAMPLE_START] * (float) frames));
+        const int last = juce::jlimit (first + 1, frames, (int) (oscV[slot][OP_SAMPLE_END] * (float) frames));
+        if (samplePosition[slot] < first || samplePosition[slot] >= last)
+            samplePosition[slot] = (double) first;
+        const int index = (int) samplePosition[slot];
+        const int next = juce::jmin (index + 1, last - 1);
+        const float fraction = (float) (samplePosition[slot] - (double) index);
+        float value = 0.f;
+        for (int channel = 0; channel < 2; ++channel)
         {
-            const float r2 = px[i] * px[i] + py[i] * py[i] + 0.05f;
-            const float r = std::sqrt (r2);
-            const float a = pull * 0.5f / r2;
-            vx[i] += (-px[i] / r * a - py[i] / r * a * swirl) * dt + (rng.nextFloat() - 0.5f) * chaos * 5.f * dt;
-            vy[i] += (-py[i] / r * a + px[i] / r * a * swirl) * dt + (rng.nextFloat() - 0.5f) * chaos * 5.f * dt;
-            vx[i] = juce::jlimit (-6.f, 6.f, vx[i] * 0.9985f);
-            vy[i] = juce::jlimit (-6.f, 6.f, vy[i] * 0.9985f);
-            px[i] += vx[i] * dt; py[i] += vy[i] * dt;
-            if (std::abs (px[i]) > 2.f) { vx[i] = -vx[i]; px[i] = juce::jlimit (-2.f, 2.f, px[i]); }
-            if (std::abs (py[i]) > 2.f) { vy[i] = -vy[i]; py[i] = juce::jlimit (-2.f, 2.f, py[i]); }
-            spd[i] = std::hypot (vx[i], vy[i]);
-            tot += spd[i];
-
-            const float pf = frB * (float) (i + 1) * (1.f + spd[i] * chaos * 0.03f);
-            ampT[i] = pf > 0.45f * sr ? 0.f
-                    : (1.f / (1.f + r * 2.f)) / std::pow ((float) (i + 1), 1.1f - bright * 0.9f);
-            incB[i] = 6.2831853f * pf / sr;
+            const float* data = sample->audio.getReadPointer (channel);
+            value += data[index] + (data[next] - data[index]) * fraction;
         }
-        energy = juce::jlimit (0.f, 1.f, tot / 48.f);
+        value *= 0.5f;
+        samplePosition[slot] += sampleIncrement[slot];
+        if (samplePosition[slot] >= last)
+        {
+            if (oscV[slot][OP_LOOP] >= 0.5f)
+                samplePosition[slot] = first + std::fmod (samplePosition[slot] - first, (double) (last - first));
+            else
+            {
+                samplePosition[slot] = -1.0;
+                samplerFinished[slot] = true;
+            }
+        }
+        if (samplePosition[slot] < 0.0)
+            return 0.f;
+        return value;
+    }
+
+    float renderGranular (size_t slot)
+    {
+        const auto* sample = oscSample[slot];
+        if (sample == nullptr || sample->audio.getNumSamples() < 2)
+            return 0.f;
+        const int frames = sample->audio.getNumSamples();
+        const int first = juce::jlimit (0, frames - 1, (int) (oscV[slot][OP_SAMPLE_START] * (float) frames));
+        const int last = juce::jlimit (first + 1, frames, (int) (oscV[slot][OP_SAMPLE_END] * (float) frames));
+        const double sr = getSampleRate();
+        const float density = juce::jlimit (1.f, 60.f, oscV[slot][OP_GRAIN_DENSITY]);
+        const double period = sr / density;
+        grainClock[slot] += 1.0;
+        if (grainClock[slot] >= period)
+        {
+            grainClock[slot] -= period;
+            auto& grain = grains[slot][(size_t) nextGrain[slot]];
+            nextGrain[slot] = (nextGrain[slot] + 1) % GRAINS;
+            const int length = juce::jmax (2, (int) (oscV[slot][OP_GRAIN_SIZE] * sr));
+            const double range = (double) (last - first);
+            const double centre = (double) first + range * oscV[slot][OP_GRAIN_POSITION];
+            const double jitter = (rng.nextDouble() - 0.5) * juce::jmin (range, (double) length);
+            grain.position = juce::jlimit ((double) first, (double) (last - 1), centre + jitter);
+            grain.age = 0;
+            grain.length = length;
+            grain.active = true;
+        }
+
+        float sum = 0.f;
+        int activeGrains = 0;
+        for (auto& grain : grains[slot])
+        {
+            if (! grain.active)
+                continue;
+            const int index = (int) grain.position;
+            if (index >= last || grain.age >= grain.length)
+            {
+                grain.active = false;
+                continue;
+            }
+            const int next = juce::jmin (index + 1, last - 1);
+            const float fraction = (float) (grain.position - (double) index);
+            const float left = sample->audio.getReadPointer (0)[index]
+                             + (sample->audio.getReadPointer (0)[next] - sample->audio.getReadPointer (0)[index]) * fraction;
+            const float right = sample->audio.getReadPointer (1)[index]
+                              + (sample->audio.getReadPointer (1)[next] - sample->audio.getReadPointer (1)[index]) * fraction;
+            const float phase = (float) grain.age / (float) grain.length;
+            sum += (left + right) * 0.5f * (0.5f - 0.5f * std::cos (6.2831853f * phase));
+            grain.position += sampleIncrement[slot];
+            ++grain.age;
+            ++activeGrains;
+            if (grain.position >= last)
+                grain.active = false;
+        }
+        return activeGrains > 0 ? sum / std::sqrt ((float) activeGrains) : 0.f;
+    }
+
+    float renderGravity (size_t slot)
+    {
+        float value = 0.f;
+        for (int particle = 0; particle < 16; ++particle)
+        {
+            gravityAmp[slot][particle] += (gravityTarget[slot][particle] - gravityAmp[slot][particle]) * 0.01f;
+            value += std::sin (gravityPhase[slot][particle]) * gravityAmp[slot][particle];
+            gravityPhase[slot][particle] += gravityIncrement[slot][particle];
+            if (gravityPhase[slot][particle] > 6.2831853f)
+                gravityPhase[slot][particle] -= 6.2831853f;
+        }
+        return value * 0.5f;
+    }
+
+    static float bassWave (float phase, int shape, float increment)
+    {
+        const float dt = juce::jlimit (0.000001f, 0.49f, increment);
+        const auto polyBlep = [dt] (float t)
+        {
+            if (t < dt)
+            {
+                t /= dt;
+                return t + t - t * t - 1.f;
+            }
+            if (t > 1.f - dt)
+            {
+                t = (t - 1.f) / dt;
+                return t * t + t + t + 1.f;
+            }
+            return 0.f;
+        };
+        if (shape == 1)
+            return 1.f - 4.f * std::abs (phase - 0.5f);
+        if (shape == 2)
+            return 2.f * phase - 1.f - polyBlep (phase);
+        if (shape == 3)
+            return (phase < 0.5f ? 1.f : -1.f) + polyBlep (phase)
+                 - polyBlep (phase < 0.5f ? phase + 0.5f : phase - 0.5f);
+        return std::sin (6.2831853f * phase);
     }
 };
