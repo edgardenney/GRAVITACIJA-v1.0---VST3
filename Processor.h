@@ -3,6 +3,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include "Params.h"
 #include "Engine.h"
+#include "OscillatorRack.h"
 #include "Presets.h"
 
 class GravProc : public juce::AudioProcessor
@@ -31,12 +32,22 @@ public:
     void setStateInformation (const void*, int) override;
 
     void setPreset (int index);
+    bool addOscillatorSlot() { return rack.addSlot(); }
+    bool removeOscillatorSlot (int index) { return rack.removeSlot (index); }
+    bool duplicateOscillatorSlot (int index) { return rack.duplicateSlot (index); }
+    bool moveOscillatorSlot (int from, int to) { return rack.moveSlot (from, to); }
+    bool setOscillatorSlotEnabled (int index, bool enabled) { return rack.setEnabled (index, enabled); }
+    bool setOscillatorSlotKind (int index, OscillatorKind kind) { return rack.setKind (index, kind); }
+    OscillatorRackState getOscillatorRackState() const { return rack.getAppliedState(); }
+    OscillatorRackState getDesiredOscillatorRackState() const { return rack.getDesiredState(); }
+    bool hasPendingOscillatorRackChanges() const { return rack.hasPendingChanges(); }
 
     juce::AudioProcessorValueTreeState apvts;
     SharedViz viz;
     std::atomic<int> currentPreset { 0 };
 
 private:
+    OscillatorRack rack;
     juce::Synthesiser synth;
     std::atomic<float> wheel { 0.f }, bend { 0.f };
     juce::dsp::Chorus<float> chorus;

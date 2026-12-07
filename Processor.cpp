@@ -8,7 +8,7 @@ GravProc::GravProc()
     wavetable();   // build tables up-front, not on the audio thread
     synth.addSound (new GravSound());
     for (int i = 0; i < 10; ++i)
-        synth.addVoice (new GravVoice (apvts, viz, wheel, bend));
+        synth.addVoice (new GravVoice (apvts, viz, wheel, bend, rack));
     for (int i = 0; i < P_COUNT; ++i)
         raw[i] = apvts.getRawParameterValue (kSpecs[i].id);
     setPreset (1);
@@ -47,12 +47,22 @@ void GravProc::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&
         else if (m.isPitchWheel()) bend = (float) (m.getPitchWheelValue() - 8192) / 8192.f;
     }
 
+    rack.applyPending();
     synth.renderNextBlock (buffer, midi, 0, n);
 
     int active = 0;
     for (int i = 0; i < synth.getNumVoices(); ++i)
         if (synth.getVoice (i)->isVoiceActive()) ++active;
-    viz.active = active;
+    const auto& rackState = rack.getAudioState();
+    const bool gravityEnabled = [&]
+    {
+        for (int i = 0; i < rackState.count; ++i)
+            if (rackState.slots[(size_t) i].enabled
+                && rackState.slots[(size_t) i].kind == OscillatorKind::gravity)
+                return true;
+        return false;
+    }();
+    viz.active = gravityEnabled ? active : 0;
 
     // ---- chorus
     const float chMix = raw[CH_MIX]->load();
@@ -137,6 +147,16 @@ void GravProc::getStateInformation (juce::MemoryBlock& dest)
 {
     auto state = apvts.copyState();
     state.setProperty ("preset", currentPreset.load(), nullptr);
+    const auto rackState = rack.getDesiredState();
+    state.setProperty ("rackCount", (int) rackState.count, nullptr);
+    state.setProperty ("rackNextId", (int) rackState.nextId, nullptr);
+    for (size_t i = 0; i < rackState.count; ++i)
+    {
+        const auto prefix = "rackSlot" + juce::String ((int) i);
+        state.setProperty (prefix + "Id", (int) rackState.slots[i].id, nullptr);
+        state.setProperty (prefix + "Kind", (int) rackState.slots[i].kind, nullptr);
+        state.setProperty (prefix + "Enabled", rackState.slots[i].enabled, nullptr);
+    }
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
 }
 
@@ -147,6 +167,36 @@ void GravProc::setStateInformation (const void* data, int size)
         {
             auto vt = juce::ValueTree::fromXml (*xml);
             currentPreset = (int) vt.getProperty ("preset", 0);
+            if (vt.hasProperty ("rackCount"))
+            {
+                OscillatorRackState rackState;
+                const int count = (int) vt.getProperty ("rackCount", -1);
+                const int nextId = (int) vt.getProperty ("rackNextId", -1);
+                bool valid = count >= 0 && count <= (int) OscillatorRackState::maxSlots
+                          && nextId >= 0 && nextId <= 255;
+                if (valid)
+                {
+                    rackState.count = (uint8_t) count;
+                    rackState.nextId = (uint8_t) nextId;
+                    for (size_t i = 0; i < OscillatorRackState::maxSlots; ++i)
+                    {
+                        const auto prefix = "rackSlot" + juce::String ((int) i);
+                        const int id = (int) vt.getProperty (prefix + "Id", -1);
+                        const int kind = (int) vt.getProperty (prefix + "Kind", -1);
+                        valid = valid && id >= 0 && id <= 255 && kind >= 0 && kind <= 1
+                             && vt.hasProperty (prefix + "Enabled");
+                        if (! valid)
+                            break;
+                        rackState.slots[i].id = (uint8_t) id;
+                        rackState.slots[i].kind = (OscillatorKind) kind;
+                        rackState.slots[i].enabled = (bool) vt.getProperty (prefix + "Enabled", false);
+                    }
+                }
+                if (! valid || ! rack.restore (rackState))
+                    juce::Logger::writeToLog ("CORE//SYNTH: ignored invalid or unavailable oscillator rack state");
+            }
+            else if (! rack.restore (OscillatorRackState()))
+                juce::Logger::writeToLog ("CORE//SYNTH: could not queue the default oscillator rack state");
             apvts.replaceState (vt);
         }
 }

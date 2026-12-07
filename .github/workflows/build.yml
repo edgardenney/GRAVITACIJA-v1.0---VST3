@@ -18,6 +18,10 @@ jobs:
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
       - name: Build VST3
         run: cmake --build build --config Release --target CoreSynth_VST3
+      - name: Test oscillator rack
+        run: |
+          cmake --build build --config Release --target OscillatorRackTests
+          ctest --test-dir build -C Release --output-on-failure
       - uses: actions/upload-artifact@v4
         with:
           name: CORE-SYNTH-VST3-${{ matrix.os }}

@@ -1,5 +1,7 @@
 #pragma once
 #include "Processor.h"
+#include <array>
+#include <memory>
 
 namespace pal
 {
@@ -52,6 +54,39 @@ struct AboutScreen : public juce::Component
     {
         closeButton.setBounds (getWidth() / 2 - 50, getHeight() / 2 + 125, 100, 30);
     }
+};
+
+class OscillatorRackScreen : public juce::Component, private juce::Timer
+{
+    struct SlotRow : public juce::Component
+    {
+        OscillatorRackScreen& owner;
+        int index;
+        juce::Label number;
+        juce::ToggleButton enabled { "ON" };
+        juce::ComboBox kind;
+        juce::TextButton up { "UP" }, down { "DOWN" }, duplicate { "DUP" }, remove { "REMOVE" };
+
+        SlotRow (OscillatorRackScreen&, int);
+        void refresh (const OscillatorSlot*, bool canMoveUp, bool canMoveDown);
+        void paint (juce::Graphics&) override;
+        void resized() override;
+    };
+
+public:
+    explicit OscillatorRackScreen (GravProc&);
+    juce::TextButton doneButton { "DONE" };
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    GravProc& proc;
+    std::array<std::unique_ptr<SlotRow>, OscillatorRackState::maxSlots> rows;
+    juce::TextButton addButton { "+ ADD OSCILLATOR" };
+    juce::Label status;
+
+    void timerCallback() override;
+    void updateFromAudio();
 };
 
 // ------------------------------------------------------------------ look & feel
@@ -408,8 +443,9 @@ private:
     MatrixView matrix;
     WaveView wave;
     juce::Component pages[3];
-    juce::TextButton tabs[3], prevBtn, nextBtn, presetBtn, aboutBtn;
+    juce::TextButton tabs[3], prevBtn, nextBtn, presetBtn, rackBtn, aboutBtn;
     AboutScreen aboutScreen;
+    OscillatorRackScreen rackScreen;
     Panel* macroPanel = nullptr;
     int shownPreset = -1;
 

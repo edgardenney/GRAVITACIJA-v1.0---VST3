@@ -1,5 +1,6 @@
 #pragma once
 #include "Params.h"
+#include "OscillatorRack.h"
 #include <cmath>
 
 // Particle positions shared with the GUI (visualiser).
@@ -127,8 +128,8 @@ class GravVoice : public juce::SynthesiserVoice
 {
 public:
     GravVoice (juce::AudioProcessorValueTreeState& s, SharedViz& vz,
-               std::atomic<float>& wh, std::atomic<float>& bd)
-        : viz (vz), wheel (wh), bend (bd)
+               std::atomic<float>& wh, std::atomic<float>& bd, const OscillatorRack& oscillatorRack)
+        : viz (vz), wheel (wh), bend (bd), rack (oscillatorRack)
     {
         for (int i = 0; i < P_COUNT; ++i) raw[i] = s.getRawParameterValue (kSpecs[i].id);
     }
@@ -142,6 +143,7 @@ public:
         freq = juce::MidiMessage::getMidiNoteInHertz (midiNote);
         vel = velocity;
         ctr = 0;
+        rackWaveGain = rackGravityGain = 0.f;
         rnd = rng.nextFloat() * 2.f - 1.f;
         for (int u = 0; u < MAXU; ++u) phA[u] = rng.nextFloat();
         for (int i = 0; i < 16; ++i)
@@ -173,6 +175,9 @@ public:
         ampEnv.setParameters ({ v[AE_A], v[AE_D], v[AE_S], v[AE_R] });
         modEnv.setParameters ({ v[ME_A], v[ME_D], v[ME_S], v[ME_R] });
 
+        const auto& rackState = rack.getAudioState();
+        const auto rackMix = countEnabledOscillators (rackState);
+
         const WaveTable& wt = wavetable();
         float* L = out.getWritePointer (0, start);
         float* R = out.getNumChannels() > 1 ? out.getWritePointer (1, start) : nullptr;
@@ -181,6 +186,8 @@ public:
         for (int s = 0; s < num; ++s)
         {
             if (ctr-- <= 0) { ctr = CTRL; controlTick(); }
+            rackWaveGain += ((float) rackMix.wavetableSlots - rackWaveGain) * 0.0025f;
+            rackGravityGain += ((float) rackMix.gravitySlots - rackGravityGain) * 0.0025f;
 
             float aL = 0.f, aR = 0.f;
             for (int u = 0; u < nUni; ++u)
@@ -215,8 +222,8 @@ public:
             }
             const float nz = noiseLevel > 0.001f ? (rng.nextFloat() * 2.f - 1.f) * noiseLevel * 0.5f : 0.f;
 
-            const float mono = bm + sub + nz;
-            float xl = aL + mono, xr = aR + mono;
+            float xl = aL * rackWaveGain + bm * rackGravityGain + sub + nz;
+            float xr = aR * rackWaveGain + bm * rackGravityGain + sub + nz;
             if (drive > 0.001f) { xl = std::tanh (xl * dg) * dgc; xr = std::tanh (xr * dg) * dgc; }
 
             const float yl = fl.process (xl, fa1, fa2, fa3, fk, ftype) * fcomp;
@@ -238,6 +245,7 @@ private:
     SharedViz& viz;
     std::atomic<float>& wheel;
     std::atomic<float>& bend;
+    const OscillatorRack& rack;
     const std::atomic<float>* raw[P_COUNT];
     float v[P_COUNT] = {};
     juce::Random rng;
@@ -246,7 +254,7 @@ private:
 
     int noteNum = 60, ctr = 0, nUni = 1, ftype = 0;
     double freq = 440.0;
-    float vel = 1.f, rnd = 0.f, env2 = 0.f, energy = 0.f;
+    float vel = 1.f, rnd = 0.f, env2 = 0.f, energy = 0.f, rackWaveGain = 0.f, rackGravityGain = 0.f;
     float phA[MAXU] = {}, incA[MAXU] = {}, gL[MAXU] = {}, gR[MAXU] = {};
     int lvl[MAXU] = {};
     float px[16] = {}, py[16] = {}, vx[16] = {}, vy[16] = {}, phB[16] = {}, incB[16] = {},

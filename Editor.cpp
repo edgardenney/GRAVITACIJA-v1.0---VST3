@@ -2,6 +2,174 @@
 
 using namespace juce;
 
+OscillatorRackScreen::SlotRow::SlotRow (OscillatorRackScreen& screen, int slotIndex)
+    : owner (screen), index (slotIndex)
+{
+    number.setJustificationType (Justification::centred);
+    addAndMakeVisible (number);
+
+    enabled.onClick = [this]
+    {
+        const auto desired = owner.proc.getDesiredOscillatorRackState();
+        if (index < desired.count)
+        {
+            if (owner.proc.setOscillatorSlotEnabled (index, ! desired.slots[(size_t) index].enabled))
+                owner.updateFromAudio();
+        }
+    };
+    addAndMakeVisible (enabled);
+
+    kind.addItem ("Wavetable", 1);
+    kind.addItem ("Gravity", 2);
+    kind.onChange = [this]
+    {
+        const auto selected = kind.getSelectedId();
+        if (selected > 0)
+            if (owner.proc.setOscillatorSlotKind (index, (OscillatorKind) (selected - 1)))
+                owner.updateFromAudio();
+    };
+    addAndMakeVisible (kind);
+
+    up.onClick = [this]
+    {
+        if (owner.proc.moveOscillatorSlot (index, index - 1)) owner.updateFromAudio();
+    };
+    down.onClick = [this]
+    {
+        if (owner.proc.moveOscillatorSlot (index, index + 1)) owner.updateFromAudio();
+    };
+    duplicate.onClick = [this]
+    {
+        if (owner.proc.duplicateOscillatorSlot (index)) owner.updateFromAudio();
+    };
+    remove.onClick = [this]
+    {
+        if (owner.proc.removeOscillatorSlot (index)) owner.updateFromAudio();
+    };
+    for (auto* button : { &up, &down, &duplicate, &remove })
+        addAndMakeVisible (*button);
+}
+
+void OscillatorRackScreen::SlotRow::refresh (const OscillatorSlot* slot, bool canMoveUp, bool canMoveDown)
+{
+    setVisible (slot != nullptr);
+    if (slot == nullptr)
+        return;
+
+    number.setText (String (index + 1), dontSendNotification);
+    enabled.setButtonText (slot->enabled ? "ON" : "OFF");
+    enabled.setToggleState (slot->enabled, dontSendNotification);
+    kind.setSelectedId ((int) slot->kind + 1, dontSendNotification);
+    up.setEnabled (canMoveUp);
+    down.setEnabled (canMoveDown);
+    duplicate.setEnabled (true);
+    remove.setEnabled (true);
+}
+
+void OscillatorRackScreen::SlotRow::paint (Graphics& g)
+{
+    g.setColour (pal::panel.brighter (0.05f));
+    g.fillRoundedRectangle (getLocalBounds().toFloat(), 8.f);
+    g.setColour (pal::edge);
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.f, 1.f);
+}
+
+void OscillatorRackScreen::SlotRow::resized()
+{
+    auto area = getLocalBounds().reduced (10, 5);
+    number.setBounds (area.removeFromLeft (30));
+    area.removeFromLeft (6);
+    enabled.setBounds (area.removeFromLeft (52));
+    area.removeFromLeft (8);
+    kind.setBounds (area.removeFromLeft (220));
+    area.removeFromLeft (8);
+    remove.setBounds (area.removeFromRight (68));
+    area.removeFromRight (4);
+    duplicate.setBounds (area.removeFromRight (52));
+    area.removeFromRight (4);
+    down.setBounds (area.removeFromRight (44));
+    area.removeFromRight (4);
+    up.setBounds (area.removeFromRight (44));
+}
+
+OscillatorRackScreen::OscillatorRackScreen (GravProc& processor) : proc (processor)
+{
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        rows[i] = std::make_unique<SlotRow> (*this, (int) i);
+        addAndMakeVisible (*rows[i]);
+    }
+
+    addButton.onClick = [this]
+    {
+        if (proc.addOscillatorSlot())
+            updateFromAudio();
+        else
+            status.setText ("Rack is full or waiting for the audio thread.", dontSendNotification);
+    };
+    addAndMakeVisible (addButton);
+    addAndMakeVisible (status);
+    addAndMakeVisible (doneButton);
+    doneButton.onClick = [this] { setVisible (false); };
+    startTimerHz (20);
+    updateFromAudio();
+}
+
+void OscillatorRackScreen::paint (Graphics& g)
+{
+    g.fillAll (Colours::black.withAlpha (0.82f));
+    auto card = getLocalBounds().toFloat().withSizeKeepingCentre (820.f, 470.f);
+    g.setColour (pal::panel);
+    g.fillRoundedRectangle (card, 18.f);
+    g.setColour (pal::edge);
+    g.drawRoundedRectangle (card, 18.f, 1.5f);
+    g.setColour (pal::cyan);
+    g.setFont (Font (FontOptions (24.f, Font::bold)));
+    g.drawText ("OSCILLATOR RACK", card.toNearestInt().reduced (28).withHeight (42),
+                Justification::centredLeft);
+    g.setColour (pal::dim);
+    g.setFont (Font (FontOptions (12.f)));
+    g.drawText ("Parallel slots add the existing wavetable or gravity voice sources. Reordering changes slot layout.",
+                card.toNearestInt().reduced (28).withTrimmedTop (48).withHeight (24),
+                Justification::centredLeft);
+}
+
+void OscillatorRackScreen::resized()
+{
+    auto card = getLocalBounds().withSizeKeepingCentre (820, 470).reduced (28);
+    card.removeFromTop (82);
+    for (auto& row : rows)
+    {
+        row->setBounds (card.removeFromTop (48));
+        card.removeFromTop (8);
+    }
+    auto footer = card.removeFromTop (36);
+    addButton.setBounds (footer.removeFromLeft (190));
+    doneButton.setBounds (footer.removeFromRight (100));
+    status.setBounds (footer.reduced (12, 0));
+}
+
+void OscillatorRackScreen::timerCallback()
+{
+    updateFromAudio();
+}
+
+void OscillatorRackScreen::updateFromAudio()
+{
+    const auto applied = proc.getOscillatorRackState();
+    const auto state = proc.getDesiredOscillatorRackState();
+    for (size_t i = 0; i < rows.size(); ++i)
+        rows[i]->refresh (i < state.count ? &state.slots[i] : nullptr, i > 0, i + 1 < state.count);
+
+    addButton.setEnabled (state.count < OscillatorRackState::maxSlots);
+    const auto stateText = proc.hasPendingOscillatorRackChanges()
+                         ? "PENDING: audio still uses " + String ((int) applied.count) + " slots"
+                         : "APPLIED: " + String ((int) applied.count) + " / "
+                           + String ((int) OscillatorRackState::maxSlots) + " slots";
+    status.setText (stateText,
+                    dontSendNotification);
+}
+
 Panel* GravEditor::newPanel (const String& title, int cols, int cellH)
 {
     auto* p = new Panel();
@@ -19,7 +187,7 @@ Knob* GravEditor::addKnob (Panel& p, int idx, const String& label)
 }
 
 GravEditor::GravEditor (GravProc& p)
-    : AudioProcessorEditor (&p), proc (p), viz (p), matrix (p.apvts), wave (p.apvts)
+    : AudioProcessorEditor (&p), proc (p), viz (p), matrix (p.apvts), wave (p.apvts), rackScreen (p)
 {
     setLookAndFeel (&laf);
     addAndMakeVisible (viz);
@@ -102,6 +270,11 @@ GravEditor::GravEditor (GravProc& p)
     aboutScreen.closeButton.onClick = [this] { aboutScreen.setVisible (false); };
     addAndMakeVisible (aboutBtn);
     addChildComponent (aboutScreen);
+
+    rackBtn.setButtonText ("RACK");
+    rackBtn.onClick = [this] { rackScreen.setVisible (true); rackScreen.toFront (true); };
+    addAndMakeVisible (rackBtn);
+    addChildComponent (rackScreen);
 
     prevBtn.setButtonText ("<");
     nextBtn.setButtonText (">");
@@ -197,6 +370,8 @@ void GravEditor::resized()
     auto presetArea = head.reduced (0, 14);
     aboutBtn.setBounds (presetArea.removeFromRight (58));
     presetArea.removeFromRight (6);
+    rackBtn.setBounds (presetArea.removeFromRight (58));
+    presetArea.removeFromRight (6);
     nextBtn.setBounds (presetArea.removeFromRight (32));
     presetArea.removeFromRight (4);
     prevBtn.setBounds (presetArea.removeFromRight (32));
@@ -217,6 +392,7 @@ void GravEditor::resized()
 
     const int W = r.getWidth(), H = r.getHeight();
     aboutScreen.setBounds (getLocalBounds());
+    rackScreen.setBounds (getLocalBounds());
     auto sound = Rectangle<int> (0, 0, W, H);
     auto cut = [&] (int w) { auto b = sound.removeFromLeft (w); sound.removeFromLeft (8); return b; };
     panels[1]->setBounds (cut (380));   // Osc A

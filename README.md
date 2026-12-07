@@ -20,4 +20,8 @@ The VST3 bundle is written under `build/CoreSynth_artefacts/`. The matching stan
 - JUCE AudioProcessorValueTreeState serialization for saving and restoring plugin state with a host project.
 - CORE//SYNTH identity and an About screen crediting Edgars Dzenis.
 
+## Oscillator rack
+
+The Rack screen manages up to four parallel slots using the existing wavetable and gravity sources. Slots can be added, removed, duplicated, reordered, enabled, and switched between source types. Duplicate slots share their source's existing sound controls; enabled copies sum into the mix. Reordering changes slot layout, not serial signal processing. Rack changes are queued as fixed-size snapshots and applied by the audio thread without allocating or taking a lock; the screen distinguishes queued changes from the currently applied audio state.
+
 The GitHub Actions workflow builds Windows and universal macOS VST3 artifacts. Load verification in a DAW requires a compatible VST3 host; no DAW is bundled with this project.

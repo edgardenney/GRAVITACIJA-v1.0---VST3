@@ -23,3 +23,12 @@ target_link_libraries(CoreSynth
     PRIVATE juce::juce_audio_utils juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags)
 
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(OscillatorRackTests tests/OscillatorRackTests.cpp)
+    target_include_directories(OscillatorRackTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_features(OscillatorRackTests PRIVATE cxx_std_17)
+    target_link_libraries(OscillatorRackTests PRIVATE Threads::Threads)
+    add_test(NAME OscillatorRackTests COMMAND OscillatorRackTests)
+endif()
+
