@@ -20,7 +20,7 @@ jobs:
         run: cmake --build build --config Release --target CoreSynth_VST3
       - name: Test oscillator rack
         run: |
-          cmake --build build --config Release --target OscillatorRackTests
+          cmake --build build --config Release --target OscillatorRackTests PluginRackStateTests
           ctest --test-dir build -C Release --output-on-failure
       - uses: actions/upload-artifact@v4
         with:

@@ -38,7 +38,7 @@ public:
     bool moveOscillatorSlot (int from, int to) { return rack.moveSlot (from, to); }
     bool setOscillatorSlotEnabled (int index, bool enabled) { return rack.setEnabled (index, enabled); }
     bool setOscillatorSlotKind (int index, OscillatorKind kind) { return rack.setKind (index, kind); }
-    OscillatorRackState getOscillatorRackState() const { return rack.getAppliedState(); }
+    OscillatorRackAppliedState getOscillatorRackState() const { return rack.getAppliedState(); }
     OscillatorRackState getDesiredOscillatorRackState() const { return rack.getDesiredState(); }
     bool hasPendingOscillatorRackChanges() const { return rack.hasPendingChanges(); }
 

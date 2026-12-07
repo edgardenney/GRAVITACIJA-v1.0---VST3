@@ -81,12 +81,15 @@ public:
 
 private:
     GravProc& proc;
+    juce::Component listContent;
+    juce::Viewport viewport;
     std::array<std::unique_ptr<SlotRow>, OscillatorRackState::maxSlots> rows;
     juce::TextButton addButton { "+ ADD OSCILLATOR" };
     juce::Label status;
 
     void timerCallback() override;
     void updateFromAudio();
+    void layoutRows (int count);
 };
 
 // ------------------------------------------------------------------ look & feel

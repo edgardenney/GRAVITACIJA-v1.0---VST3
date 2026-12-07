@@ -16,7 +16,7 @@ namespace
     bool rackOperations()
     {
         OscillatorRack rack;
-        auto state = rack.getAppliedState();
+        auto state = rack.getDesiredState();
         if (! expect (state.count == 2, "rack starts with two oscillator slots")
             || ! expect (state.slots[0].kind == OscillatorKind::wavetable, "first slot is wavetable")
             || ! expect (state.slots[1].kind == OscillatorKind::gravity, "second slot is gravity")
@@ -43,11 +43,13 @@ namespace
 
         rack.applyPending();
         const auto applied = rack.getAppliedState();
-        const auto mix = countEnabledOscillators (applied);
+        const auto& appliedTopology = rack.getAudioState();
+        const auto mix = applied.mix;
         if (! expect (applied.count == 3, "audio thread applies the latest queued topology")
             || ! expect (! rack.hasPendingChanges(), "pending state clears after audio applies the topology")
-            || ! expect (! applied.slots[0].enabled, "applied enabled state matches the queued state")
-            || ! expect (applied.slots[1].kind == OscillatorKind::gravity, "applied type matches the queued state")
+            || ! expect (! appliedTopology.slots[0].enabled, "applied enabled state matches the queued state")
+            || ! expect (appliedTopology.slots[1].kind == OscillatorKind::gravity,
+                         "applied type matches the queued state")
             || ! expect (mix.wavetableSlots == 1 && mix.gravitySlots == 1,
                          "the audio mix counts only enabled slots of each source type"))
             return false;
@@ -61,12 +63,13 @@ namespace
             || ! expect (rack.addSlot(), "add slot to an empty rack"))
             return false;
 
+        rack.applyPending();
         while (rack.getDesiredState().count < OscillatorRackState::maxSlots)
             if (! rack.addSlot())
                 return false;
-        if (! expect (! rack.addSlot(), "rack rejects additions beyond its fixed capacity")
+        if (! expect (! rack.addSlot(), "rack rejects additions beyond its resource ceiling")
             || ! expect (rack.getDesiredState().count == OscillatorRackState::maxSlots,
-                         "rack never exceeds its fixed capacity"))
+                         "rack never exceeds its resource ceiling"))
             return false;
 
         auto invalid = rack.getDesiredState();
@@ -84,10 +87,41 @@ namespace
             return false;
         restoredRack.applyPending();
         const auto restored = restoredRack.getAppliedState();
+        const auto& restoredTopology = restoredRack.getAudioState();
         return expect (restored.count == saved.count, "restored topology reaches the audio thread")
-            && expect (restored.slots[3].kind == saved.slots[3].kind
-                       && restored.slots[3].enabled == saved.slots[3].enabled,
+            && expect (restoredTopology.slots[OscillatorRackState::maxSlots - 1].kind
+                           == saved.slots[OscillatorRackState::maxSlots - 1].kind
+                       && restoredTopology.slots[OscillatorRackState::maxSlots - 1].enabled
+                           == saved.slots[OscillatorRackState::maxSlots - 1].enabled,
                        "restored slot settings are preserved");
+    }
+
+    bool rackExpandsToResourceLimit()
+    {
+        OscillatorRack rack;
+        while (rack.getDesiredState().count < 5)
+            if (! rack.addSlot())
+                return false;
+        if (! expect (rack.getDesiredState().count == 5, "rack expands beyond the former four-slot limit"))
+            return false;
+
+        while (rack.getDesiredState().count < OscillatorRackState::maxSlots)
+            if (! rack.addSlot())
+                return false;
+        if (! expect (rack.getDesiredState().count == OscillatorRackState::maxSlots,
+                     "rack expands to its documented resource ceiling")
+            || ! expect (! rack.addSlot(), "rack rejects additions beyond its resource ceiling"))
+            return false;
+
+        const auto beforeOverflow = rack.getDesiredState();
+        rack.applyPending();
+        auto overflowCommandRejected = false;
+        for (int i = 0; i < 32; ++i)
+            overflowCommandRejected = ! rack.setEnabled (0, (i & 1) == 0);
+        const auto afterOverflow = rack.getDesiredState();
+        return expect (overflowCommandRejected, "full command queue rejects updates without blocking")
+            && expect (afterOverflow.revision == beforeOverflow.revision + 31,
+                       "rejected command does not change the desired rack state");
     }
 
     bool queueIsBoundedAndFifo()
@@ -133,6 +167,7 @@ namespace
 
 int main()
 {
-    const bool passed = rackOperations() && queueIsBoundedAndFifo() && queueTransfersBetweenThreads();
+    const bool passed = rackOperations() && rackExpandsToResourceLimit()
+                     && queueIsBoundedAndFifo() && queueTransfersBetweenThreads();
     return passed ? 0 : 1;
 }

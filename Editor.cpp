@@ -97,9 +97,12 @@ OscillatorRackScreen::OscillatorRackScreen (GravProc& processor) : proc (process
     for (size_t i = 0; i < rows.size(); ++i)
     {
         rows[i] = std::make_unique<SlotRow> (*this, (int) i);
-        addAndMakeVisible (*rows[i]);
+        listContent.addAndMakeVisible (*rows[i]);
     }
 
+    viewport.setViewedComponent (&listContent, false);
+    viewport.setScrollBarsShown (true, false);
+    addAndMakeVisible (viewport);
     addButton.onClick = [this]
     {
         if (proc.addOscillatorSlot())
@@ -118,7 +121,7 @@ OscillatorRackScreen::OscillatorRackScreen (GravProc& processor) : proc (process
 void OscillatorRackScreen::paint (Graphics& g)
 {
     g.fillAll (Colours::black.withAlpha (0.82f));
-    auto card = getLocalBounds().toFloat().withSizeKeepingCentre (820.f, 470.f);
+    auto card = getLocalBounds().toFloat().withSizeKeepingCentre (900.f, 560.f);
     g.setColour (pal::panel);
     g.fillRoundedRectangle (card, 18.f);
     g.setColour (pal::edge);
@@ -129,24 +132,21 @@ void OscillatorRackScreen::paint (Graphics& g)
                 Justification::centredLeft);
     g.setColour (pal::dim);
     g.setFont (Font (FontOptions (12.f)));
-    g.drawText ("Parallel slots add the existing wavetable or gravity voice sources. Reordering changes slot layout.",
+    g.drawText ("Parallel wavetable/gravity sources. Scroll to manage all 32 slots; ordering is organizational.",
                 card.toNearestInt().reduced (28).withTrimmedTop (48).withHeight (24),
                 Justification::centredLeft);
 }
 
 void OscillatorRackScreen::resized()
 {
-    auto card = getLocalBounds().withSizeKeepingCentre (820, 470).reduced (28);
-    card.removeFromTop (82);
-    for (auto& row : rows)
-    {
-        row->setBounds (card.removeFromTop (48));
-        card.removeFromTop (8);
-    }
-    auto footer = card.removeFromTop (36);
+    auto card = getLocalBounds().withSizeKeepingCentre (900, 560).reduced (28);
+    card.removeFromTop (78);
+    auto footer = card.removeFromBottom (40);
+    viewport.setBounds (card);
     addButton.setBounds (footer.removeFromLeft (190));
     doneButton.setBounds (footer.removeFromRight (100));
     status.setBounds (footer.reduced (12, 0));
+    layoutRows (proc.getDesiredOscillatorRackState().count);
 }
 
 void OscillatorRackScreen::timerCallback()
@@ -161,6 +161,7 @@ void OscillatorRackScreen::updateFromAudio()
     for (size_t i = 0; i < rows.size(); ++i)
         rows[i]->refresh (i < state.count ? &state.slots[i] : nullptr, i > 0, i + 1 < state.count);
 
+    layoutRows (state.count);
     addButton.setEnabled (state.count < OscillatorRackState::maxSlots);
     const auto stateText = proc.hasPendingOscillatorRackChanges()
                          ? "PENDING: audio still uses " + String ((int) applied.count) + " slots"
@@ -168,6 +169,15 @@ void OscillatorRackScreen::updateFromAudio()
                            + String ((int) OscillatorRackState::maxSlots) + " slots";
     status.setText (stateText,
                     dontSendNotification);
+}
+
+void OscillatorRackScreen::layoutRows (int count)
+{
+    const auto contentWidth = viewport.getWidth();
+    const int rowHeight = 48, rowGap = 8;
+    listContent.setSize (contentWidth, juce::jmax (1, count) * (rowHeight + rowGap));
+    for (size_t i = 0; i < rows.size(); ++i)
+        rows[i]->setBounds (0, (int) i * (rowHeight + rowGap), contentWidth, rowHeight);
 }
 
 Panel* GravEditor::newPanel (const String& title, int cols, int cellH)

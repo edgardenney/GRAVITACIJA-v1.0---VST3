@@ -7,7 +7,7 @@ GravProc::GravProc()
 {
     wavetable();   // build tables up-front, not on the audio thread
     synth.addSound (new GravSound());
-    for (int i = 0; i < 10; ++i)
+    for (size_t i = 0; i < OscillatorRackState::maxPolyphony; ++i)
         synth.addVoice (new GravVoice (apvts, viz, wheel, bend, rack));
     for (int i = 0; i < P_COUNT; ++i)
         raw[i] = apvts.getRawParameterValue (kSpecs[i].id);

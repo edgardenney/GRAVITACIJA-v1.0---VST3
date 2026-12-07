@@ -22,7 +22,9 @@ struct OscillatorSlot
 
 struct OscillatorRackState
 {
-    static constexpr std::size_t maxSlots = 4;
+    static constexpr std::size_t maxSlots = 32;
+    static constexpr std::size_t maxPolyphony = 10;
+    static constexpr std::size_t maxSlotChecksPerAudioBlock = maxSlots * maxPolyphony;
 
     std::array<OscillatorSlot, maxSlots> slots {};
     std::uint8_t count = 2;
@@ -57,6 +59,13 @@ inline OscillatorRackMix countEnabledOscillators (const OscillatorRackState& sta
     }
     return mix;
 }
+
+struct OscillatorRackAppliedState
+{
+    std::uint8_t count = 0;
+    std::uint16_t revision = 0;
+    OscillatorRackMix mix;
+};
 
 template <typename Value, std::size_t Capacity>
 class BoundedSpscQueue
@@ -97,10 +106,10 @@ private:
 
 class OscillatorRack
 {
-    static_assert (std::atomic<std::uint64_t>::is_always_lock_free, "Rack state publication must be lock-free");
+    static_assert (std::atomic<std::uint32_t>::is_always_lock_free, "Rack state publication must be lock-free");
 
 public:
-    OscillatorRack() : appliedState (pack (audioState)) {}
+    OscillatorRack() : appliedState (packApplied (audioState)) {}
 
     bool addSlot()
     {
@@ -202,9 +211,9 @@ public:
         return desiredState;
     }
 
-    OscillatorRackState getAppliedState() const noexcept
+    OscillatorRackAppliedState getAppliedState() const noexcept
     {
-        return unpack (appliedState.load (std::memory_order_acquire));
+        return unpackApplied (appliedState.load (std::memory_order_acquire));
     }
 
     bool hasPendingChanges() const
@@ -221,7 +230,7 @@ public:
         while (commands.pop (next))
         {
             audioState = next;
-            appliedState.store (pack (audioState), std::memory_order_release);
+            appliedState.store (packApplied (audioState), std::memory_order_release);
         }
     }
 
@@ -243,13 +252,17 @@ public:
 
 private:
     static constexpr std::size_t queueCapacity = 32;
+    static constexpr std::size_t maxCommandQueueBytes = 4096;
+    using CommandQueue = BoundedSpscQueue<OscillatorRackState, queueCapacity>;
+    static_assert (sizeof (CommandQueue) <= maxCommandQueueBytes,
+                   "The fixed rack command queue must stay within its memory budget");
 
     // Producer calls may come from both the UI and host state restore; audio only consumes the lock-free queue.
     mutable std::mutex producerMutex;
-    BoundedSpscQueue<OscillatorRackState, queueCapacity> commands;
+    CommandQueue commands;
     OscillatorRackState desiredState;
     OscillatorRackState audioState;
-    std::atomic<std::uint64_t> appliedState;
+    std::atomic<std::uint32_t> appliedState;
 
     bool publish (const OscillatorRackState& next)
     {
@@ -285,36 +298,23 @@ private:
         return 0;
     }
 
-    static std::uint64_t pack (const OscillatorRackState& state) noexcept
+    static std::uint32_t packApplied (const OscillatorRackState& state) noexcept
     {
-        std::uint64_t packed = static_cast<std::uint64_t> (state.count & 0x07)
-                             | (static_cast<std::uint64_t> (state.nextId) << 3);
-        packed |= static_cast<std::uint64_t> (state.revision & 0x1fff) << 51;
-        for (std::size_t i = 0; i < OscillatorRackState::maxSlots; ++i)
-        {
-            const auto shift = 11 + i * 10;
-            const auto slot = state.slots[i];
-            packed |= static_cast<std::uint64_t> (slot.id) << shift;
-            packed |= static_cast<std::uint64_t> (slot.kind == OscillatorKind::gravity) << (shift + 8);
-            packed |= static_cast<std::uint64_t> (slot.enabled) << (shift + 9);
-        }
+        const auto mix = countEnabledOscillators (state);
+        std::uint32_t packed = static_cast<std::uint32_t> (state.count & 0x3f)
+                             | (static_cast<std::uint32_t> (state.revision & 0x1fff) << 6)
+                             | (static_cast<std::uint32_t> (mix.wavetableSlots & 0x3f) << 19)
+                             | (static_cast<std::uint32_t> (mix.gravitySlots & 0x3f) << 25);
         return packed;
     }
 
-    static OscillatorRackState unpack (std::uint64_t packed) noexcept
+    static OscillatorRackAppliedState unpackApplied (std::uint32_t packed) noexcept
     {
-        OscillatorRackState state;
-        state.count = static_cast<std::uint8_t> (packed & 0x07);
-        state.nextId = static_cast<std::uint8_t> ((packed >> 3) & 0xff);
-        state.revision = static_cast<std::uint16_t> ((packed >> 51) & 0x1fff);
-        for (std::size_t i = 0; i < OscillatorRackState::maxSlots; ++i)
-        {
-            const auto shift = 11 + i * 10;
-            state.slots[i].id = static_cast<std::uint8_t> ((packed >> shift) & 0xff);
-            state.slots[i].kind = ((packed >> (shift + 8)) & 1) != 0
-                                ? OscillatorKind::gravity : OscillatorKind::wavetable;
-            state.slots[i].enabled = ((packed >> (shift + 9)) & 1) != 0;
-        }
+        OscillatorRackAppliedState state;
+        state.count = static_cast<std::uint8_t> (packed & 0x3f);
+        state.revision = static_cast<std::uint16_t> ((packed >> 6) & 0x1fff);
+        state.mix.wavetableSlots = static_cast<int> ((packed >> 19) & 0x3f);
+        state.mix.gravitySlots = static_cast<int> ((packed >> 25) & 0x3f);
         return state;
     }
 };
