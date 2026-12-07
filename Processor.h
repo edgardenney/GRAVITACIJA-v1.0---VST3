@@ -3,7 +3,12 @@
 #include <juce_dsp/juce_dsp.h>
 #include "Params.h"
 #include "Engine.h"
+#include "OscillatorRack.h"
 #include "Presets.h"
+#include <array>
+#include <memory>
+#include <mutex>
+#include <vector>
 
 class GravProc : public juce::AudioProcessor
 {
@@ -17,7 +22,7 @@ public:
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
-    const juce::String getName() const override { return "Gravitacija"; }
+    const juce::String getName() const override { return "CORE//SYNTH"; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
@@ -31,13 +36,48 @@ public:
     void setStateInformation (const void*, int) override;
 
     void setPreset (int index);
+    bool addOscillatorSlot();
+    bool removeOscillatorSlot (int index);
+    bool duplicateOscillatorSlot (int index);
+    bool moveOscillatorSlot (int from, int to);
+    bool setOscillatorSlotEnabled (int index, bool enabled) { return rack.setEnabled (index, enabled); }
+    bool setOscillatorSlotKind (int index, OscillatorKind kind) { return rack.setKind (index, kind); }
+    OscillatorRackAppliedState getOscillatorRackState() const { return rack.getAppliedState(); }
+    OscillatorRackState getDesiredOscillatorRackState() const { return rack.getDesiredState(); }
+    bool hasPendingOscillatorRackChanges() const { return rack.hasPendingChanges(); }
+    bool loadOscillatorSample (int slot, const juce::File& file, juce::String& error);
+    juce::String getOscillatorSampleName (int slot) const;
+    const SampleData* getOscillatorSample (int slot) const noexcept;
 
     juce::AudioProcessorValueTreeState apvts;
     SharedViz viz;
     std::atomic<int> currentPreset { 0 };
 
 private:
+    struct OscillatorSlotSettings
+    {
+        std::array<float, OSC_PARAM_COUNT> parameters {};
+        const SampleData* sample = nullptr;
+        juce::String samplePath;
+    };
+
+    OscillatorRack rack;
     juce::Synthesiser synth;
+    juce::AudioFormatManager formats;
+    std::array<std::atomic<const SampleData*>, OscillatorRackState::maxSlots> samplePointers {};
+    std::array<juce::String, OscillatorRackState::maxSlots> samplePaths;
+    std::vector<std::unique_ptr<SampleData>> retainedSamples;
+    mutable std::mutex sampleMutex;
+    std::mutex sampleLoadMutex;
+    int64_t retainedSampleBytes = 0;
+    void synchronizeOscillatorSlotSettings (const OscillatorRackState& before,
+                                            const OscillatorRackState& after,
+                                            int duplicateTargetId = -1,
+                                            int duplicateSourceId = -1);
+    OscillatorSlotSettings getOscillatorSlotSettings (int slot) const;
+    void setOscillatorSlotSettings (int slot, const OscillatorSlotSettings& settings);
+    void resetOscillatorSlotSettings (int slot);
+    void syncLegacyOscillatorParameters();
     std::atomic<float> wheel { 0.f }, bend { 0.f };
     juce::dsp::Chorus<float> chorus;
     juce::Reverb reverb;

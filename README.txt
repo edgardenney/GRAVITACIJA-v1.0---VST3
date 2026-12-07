@@ -1,26 +1,25 @@
-GRAVITACIJA v1.0 - VST3 sintezators
-====================================
+CORE//SYNTH - VST3
+==================
 
-KAA DABUUT GATAVO SPRAUDNI (bez C++ instalesanas)
-1. GitHub repozitorija DZES VECOS failus (CMakeLists.txt, Source, .github).
-2. Augsupielade sis mapes saturu: Add file -> Upload files -> ievelc
-   CMakeLists.txt, README.txt un mapes Source un .github.
-   (Ja .github neaug: Add file -> Create new file -> nosaukums
-    .github/workflows/build.yml un ieliimee faila saturu.)
-3. Commit changes -> cilne Actions -> gaidi ~10-15 min (zals aplis).
-4. Atver pedejo run -> Artifacts -> lejupielade Windows vai macOS versiju.
-5. Windows: Gravitacija.vst3 uz C:\Program Files\Common Files\VST3
-   Mac:     Gravitacija.vst3 uz /Library/Audio/Plug-Ins/VST3
-            (ja bloke: Terminal -> xattr -cr Gravitacija.vst3)
-6. DAW -> Rescan plugins. Instruments -> Gravitacija.
+CORE//SYNTH is a MIDI-playable JUCE instrument by Edgars Dzenis.
+Build requirements and commands are documented in README.md.
 
-KAS IR IEKSAA
-- Osc A: wavetable (8 kadri, morfs + warp), unisons lidz 7 balsiem
-- Osc B: GRAVITY ENGINE - 16 dalinas = 16 harmonikas ar fiziku (pull, chaos, swirl)
-- Sub + trokshnis, filtrs (LP/BP/HP/Notch) ar drive un key tracking
-- 2 aploksnes (Amp + Mod), 2 LFO (5 formas)
-- MODULACIJAS MATRICA: 8 sloti, 13 avoti (t.sk. "Gravity" - dalinu energija),
-  13 merki
-- 4 makro, mod wheel, pitch bend, polifonija 10 balsis
-- Chorus, ping-pong delay, reverb
-- 21 fabrikas presets (kategorijas: Pads, Leads, Bass, Plucks, Keys, Bells, FX)
+The VST3 instrument includes five adjacent oscillator modules (Wavetable,
+Sampler, Granular, Gravity, and Bass/Sub), MIDI-driven stereo audio, master
+volume, factory presets, and host project state save/restore. Each module has
+independent controls and a waveform/sample preview. The multimode filter has
+per-oscillator sends, a response graph, and parallel dry/filter routing.
+CMake fetches JUCE 8.0.4 and the GitHub Actions workflow builds Windows and
+universal macOS VST3 artifacts.
+
+The oscillator rack manages up to 32 parallel source slots.
+Slots can be added, removed, duplicated, reordered, enabled, and restored with
+the host project. The cap bounds work to 320 voice/slot checks per audio block
+at 10-voice polyphony; the fixed snapshot queue is capped at 4 KiB. Audio changes
+use a bounded queue and are applied without allocating or locking in the audio
+callback. The rack UI scrolls through all slots.
+
+Sampler and Granular load audio files off the audio thread. Decoded sample
+buffers are immutable and retained until the plugin instance closes for
+real-time-safe pointer lifetime. Each plugin instance has a 128 MiB retained
+sample-memory cap and a 120-second per-file duration limit.

@@ -1,11 +1,96 @@
 #pragma once
 #include "Processor.h"
+#include <array>
+#include <memory>
 
 namespace pal
 {
-    inline const juce::Colour bg (0xff080915), panel (0xff10132a), edge (0xff262b4d), cyan (0xff5ef2ff),
-                              mag (0xffff5ecb), amber (0xffffc857), text (0xffd9e2ff), dim (0xff7a84b0);
+    inline const juce::Colour bg (0xff0b1014), panel (0xff171e24), edge (0xff303b43), cyan (0xff54d9d0),
+                              mag (0xffffae59), amber (0xffffce72), text (0xffe5edf0), dim (0xff92a0a9);
 }
+
+struct AboutScreen : public juce::Component
+{
+    juce::TextButton closeButton { "CLOSE" };
+
+    AboutScreen() { addAndMakeVisible (closeButton); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colours::black.withAlpha (0.78f));
+
+        auto card = getLocalBounds().toFloat().withSizeKeepingCentre (640.f, 360.f);
+        g.setColour (pal::panel);
+        g.fillRoundedRectangle (card, 18.f);
+        g.setColour (pal::edge);
+        g.drawRoundedRectangle (card, 18.f, 1.5f);
+
+        const auto centre = card.getCentre();
+        g.setColour (pal::cyan.withAlpha (0.7f));
+        g.drawEllipse (centre.x - 42.f, card.getY() + 38.f, 84.f, 84.f, 1.5f);
+        g.setColour (pal::mag.withAlpha (0.8f));
+        g.drawEllipse (centre.x - 30.f, card.getY() + 50.f, 60.f, 60.f, 1.5f);
+        g.setColour (juce::Colours::white);
+        g.fillEllipse (centre.x - 4.f, card.getY() + 76.f, 8.f, 8.f);
+
+        g.setGradientFill (juce::ColourGradient (pal::cyan, centre.x - 210.f, 0.f,
+                                                 pal::mag, centre.x + 210.f, 0.f, false));
+        g.setFont (juce::Font (juce::FontOptions (32.f, juce::Font::bold)));
+        g.drawText ("CORE//SYNTH", card.toNearestInt().withTrimmedTop (132).withHeight (48),
+                    juce::Justification::centred);
+        g.setColour (pal::text);
+        g.setFont (juce::Font (juce::FontOptions (14.f)));
+        g.drawText ("A gravity-driven hybrid synthesizer", card.toNearestInt().withTrimmedTop (190).withHeight (24),
+                    juce::Justification::centred);
+        g.setColour (pal::dim);
+        g.setFont (juce::Font (juce::FontOptions (12.f)));
+        g.drawText ("Created by Edgars Dzenis", card.toNearestInt().withTrimmedTop (224).withHeight (22),
+                    juce::Justification::centred);
+        g.drawText ("VST3  |  Version 1.0.0", card.toNearestInt().withTrimmedTop (250).withHeight (22),
+                    juce::Justification::centred);
+    }
+
+    void resized() override
+    {
+        closeButton.setBounds (getWidth() / 2 - 50, getHeight() / 2 + 125, 100, 30);
+    }
+};
+
+class OscillatorRackScreen : public juce::Component, private juce::Timer
+{
+    struct SlotRow : public juce::Component
+    {
+        OscillatorRackScreen& owner;
+        int index;
+        juce::Label number;
+        juce::ToggleButton enabled { "ON" };
+        juce::ComboBox kind;
+        juce::TextButton up { "UP" }, down { "DOWN" }, duplicate { "DUP" }, remove { "REMOVE" };
+
+        SlotRow (OscillatorRackScreen&, int);
+        void refresh (const OscillatorSlot*, bool canMoveUp, bool canMoveDown);
+        void paint (juce::Graphics&) override;
+        void resized() override;
+    };
+
+public:
+    explicit OscillatorRackScreen (GravProc&);
+    juce::TextButton doneButton { "DONE" };
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    GravProc& proc;
+    juce::Component listContent;
+    juce::Viewport viewport;
+    std::array<std::unique_ptr<SlotRow>, OscillatorRackState::maxSlots> rows;
+    juce::TextButton addButton { "+ ADD OSCILLATOR" };
+    juce::Label status;
+
+    void timerCallback() override;
+    void updateFromAudio();
+    void layoutRows (int count);
+};
 
 // ------------------------------------------------------------------ look & feel
 struct GravLAF : public juce::LookAndFeel_V4
@@ -13,21 +98,43 @@ struct GravLAF : public juce::LookAndFeel_V4
     GravLAF()
     {
         using namespace juce;
-        setColour (ComboBox::backgroundColourId, Colour (0xff181c38));
+        setColour (ComboBox::backgroundColourId, Colour (0xff20282e));
         setColour (ComboBox::outlineColourId, pal::edge);
         setColour (ComboBox::textColourId, pal::text);
         setColour (ComboBox::arrowColourId, pal::cyan);
-        setColour (PopupMenu::backgroundColourId, Colour (0xff12152b));
+        setColour (PopupMenu::backgroundColourId, Colour (0xff141a1f));
         setColour (PopupMenu::textColourId, pal::text);
         setColour (PopupMenu::highlightedBackgroundColourId, pal::cyan.withAlpha (0.25f));
         setColour (PopupMenu::highlightedTextColourId, Colours::white);
         setColour (Label::textColourId, pal::text);
         setColour (Slider::textBoxTextColourId, pal::text);
         setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
-        setColour (TextButton::buttonColourId, Colour (0xff181c38));
-        setColour (TextButton::buttonOnColourId, pal::cyan.withAlpha (0.3f));
+        setColour (TextButton::buttonColourId, Colour (0xff20282e));
+        setColour (TextButton::buttonOnColourId, pal::cyan.withAlpha (0.24f));
         setColour (TextButton::textColourOffId, pal::text);
         setColour (TextButton::textColourOnId, Colours::white);
+        setColour (ComboBox::buttonColourId, Colour (0xff20282e));
+        setColour (ToggleButton::textColourId, pal::text);
+    }
+
+    void drawButtonBackground (juce::Graphics& g, juce::Button& button, const juce::Colour&,
+                               bool highlighted, bool down) override
+    {
+        auto bounds = button.getLocalBounds().toFloat().reduced (1.f);
+        auto fill = button.getToggleState() ? juce::Colour (0xff214044)
+                                           : juce::Colour (0xff20282e);
+        if (highlighted || down)
+            fill = fill.brighter (down ? 0.12f : 0.06f);
+        g.setColour (fill);
+        g.fillRoundedRectangle (bounds, 6.f);
+        g.setColour (button.getToggleState() ? pal::cyan.withAlpha (0.8f) : pal::edge);
+        g.drawRoundedRectangle (bounds, 6.f, 1.f);
+        if (button.getToggleState())
+        {
+            g.setColour (pal::cyan);
+            g.fillRoundedRectangle (bounds.getX() + 5.f, bounds.getBottom() - 3.f,
+                                    juce::jmax (8.f, bounds.getWidth() - 10.f), 2.f, 1.f);
+        }
     }
 
     void drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
@@ -37,7 +144,7 @@ struct GravLAF : public juce::LookAndFeel_V4
         const float r = juce::jmin (b.getWidth(), b.getHeight()) * 0.5f;
         const auto c = b.getCentre();
 
-        g.setColour (juce::Colour (0xff171b36));
+        g.setColour (juce::Colour (0xff20282e));
         g.fillEllipse (c.x - r * 0.78f, c.y - r * 0.78f, r * 1.56f, r * 1.56f);
 
         juce::Path track;
@@ -77,7 +184,8 @@ struct Knob : public juce::Component
     juce::Label l;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att;
 
-    Knob (juce::AudioProcessorValueTreeState& a, int idx, const juce::String& name)
+    Knob (juce::AudioProcessorValueTreeState& a, const juce::String& parameterID,
+          const juce::String& name, double defaultValue)
     {
         s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -90,14 +198,18 @@ struct Knob : public juce::Component
         l.setColour (juce::Label::textColourId, pal::dim);
         l.setInterceptsMouseClicks (false, false);
         addAndMakeVisible (l);
-        att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (a, kSpecs[idx].id, s);
-        s.setDoubleClickReturnValue (true, kSpecs[idx].df);
+        att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (a, parameterID, s);
+        s.setDoubleClickReturnValue (true, defaultValue);
     }
+    Knob (juce::AudioProcessorValueTreeState& a, int idx, const juce::String& name)
+        : Knob (a, kSpecs[idx].id, name, kSpecs[idx].df) {}
     void resized() override
     {
         auto r = getLocalBounds();
-        l.setBounds (r.removeFromBottom (14));
-        s.setBounds (r);
+        l.setBounds (r.removeFromBottom (18));
+        const auto dialArea = r.reduced (2);
+        const int diameter = juce::jmin (84, dialArea.getWidth(), dialArea.getHeight());
+        s.setBounds (dialArea.withSizeKeepingCentre (diameter, diameter));
     }
 };
 
@@ -105,12 +217,15 @@ struct Choice : public juce::Component
 {
     juce::ComboBox cb;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> att;
-    Choice (juce::AudioProcessorValueTreeState& a, int idx)
+    Choice (juce::AudioProcessorValueTreeState& a, const juce::String& parameterID,
+            const juce::String& choices)
     {
-        cb.addItemList (juce::StringArray::fromTokens (kSpecs[idx].choices, "|", ""), 1);
+        cb.addItemList (juce::StringArray::fromTokens (choices, "|", ""), 1);
         addAndMakeVisible (cb);
-        att = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (a, kSpecs[idx].id, cb);
+        att = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (a, parameterID, cb);
     }
+    Choice (juce::AudioProcessorValueTreeState& a, int idx)
+        : Choice (a, kSpecs[idx].id, kSpecs[idx].choices) {}
     void resized() override { cb.setBounds (getLocalBounds()); }
 };
 
@@ -127,15 +242,18 @@ struct Panel : public juce::Component
     void paint (juce::Graphics& g) override
     {
         auto b = getLocalBounds().toFloat().reduced (1.f);
-        g.setGradientFill (juce::ColourGradient (pal::panel.brighter (0.08f), 0.f, 0.f, pal::panel, 0.f, b.getHeight(), false));
+        g.setGradientFill (juce::ColourGradient (pal::panel.brighter (0.04f), 0.f, 0.f,
+                                                 pal::panel.darker (0.12f), 0.f, b.getHeight(), false));
         g.fillRoundedRectangle (b, 12.f);
         g.setColour (pal::edge);
         g.drawRoundedRectangle (b, 12.f, 1.2f);
-        g.setGradientFill (juce::ColourGradient (pal::cyan, 0.f, 12.f, pal::mag, 0.f, 26.f, false));
-        g.fillRoundedRectangle (14.f, 12.f, 3.f, 13.f, 1.5f);
+        g.setGradientFill (juce::ColourGradient (pal::cyan, 12.f, 0.f, pal::mag, 120.f, 0.f, false));
+        g.fillRoundedRectangle (14.f, 13.f, 3.f, 12.f, 1.5f);
         g.setColour (pal::text);
-        g.setFont (juce::Font (juce::FontOptions (12.f, juce::Font::bold)));
-        g.drawText (title.toUpperCase(), 24, 8, getWidth() - 30, 20, juce::Justification::centredLeft);
+        g.setFont (juce::Font (juce::FontOptions (11.f, juce::Font::bold)));
+        g.drawText (title.toUpperCase(), 24, 7, getWidth() - 30, 22, juce::Justification::centredLeft);
+        g.setColour (pal::edge.withAlpha (0.65f));
+        g.drawHorizontalLine (31, 14.f, (float) getWidth() - 14.f);
         if (caption.isNotEmpty())
         {
             g.setColour (pal::dim);
@@ -147,7 +265,7 @@ struct Panel : public juce::Component
     void resized() override
     {
         auto r = getLocalBounds().reduced (8);
-        r.removeFromTop (24);
+        r.removeFromTop (28);
         if (extra != nullptr)
         {
             extra->setBounds (extraH > 0 ? r.removeFromTop (extraH) : r);
@@ -155,10 +273,14 @@ struct Panel : public juce::Component
         }
         if (items.empty()) return;
         const int cw = r.getWidth() / cols;
+        const int rowCount = (int) (items.size() + (size_t) cols - 1) / cols;
+        const int rowHeight = juce::jmax (1, juce::jmin (r.getHeight() / rowCount,
+                                                         juce::jmax (cellH, 120)));
+        r.removeFromTop (juce::jmax (0, (r.getHeight() - rowHeight * rowCount) / 2));
         int row = 0, col = 0;
         for (auto* c : items)
         {
-            c->setBounds (r.getX() + col * cw, r.getY() + row * cellH, cw, cellH);
+            c->setBounds (r.getX() + col * cw, r.getY() + row * rowHeight, cw, rowHeight);
             if (++col == cols) { col = 0; ++row; }
         }
     }
@@ -185,7 +307,8 @@ struct GravityView : public juce::Component, private juce::Timer
         g.saveState();
         g.reduceClipRegion (clip);
 
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff10143a), b.getCentre(), juce::Colour (0xff04050c), b.getTopLeft(), true));
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff172128), b.getCentre(),
+                                                  juce::Colour (0xff080c10), b.getTopLeft(), true));
         g.fillRect (b);
 
         if (! trail.isValid() || trail.getWidth() != w || trail.getHeight() != h)
@@ -212,7 +335,7 @@ struct GravityView : public juce::Component, private juce::Timer
                 a = juce::jlimit (0.f, 1.f, a);
                 energy += a;
                 const float px = c.x + x * sx, py = c.y + y * sy;
-                const auto col = juce::Colour::fromHSV (0.5f + (float) i * 0.026f, 0.75f, 1.f, 1.f);
+                const auto col = i % 3 == 0 ? pal::mag : (i % 3 == 1 ? pal::cyan : pal::amber);
                 const float r = 2.f + a * 7.f;
                 tg.setColour (col.withAlpha (0.16f));
                 tg.fillEllipse (px - r * 2.2f, py - r * 2.2f, r * 4.4f, r * 4.4f);
@@ -251,7 +374,7 @@ struct WaveView : public juce::Component, private juce::Timer
     void paint (juce::Graphics& g) override
     {
         auto b = getLocalBounds().toFloat();
-        g.setColour (juce::Colour (0xff0a0c1e));
+        g.setColour (juce::Colour (0xff0d1318));
         g.fillRoundedRectangle (b, 8.f);
         const float pos = a.getRawParameterValue ("a_wave")->load();
         const float warp = a.getRawParameterValue ("a_warp")->load();
@@ -271,6 +394,72 @@ struct WaveView : public juce::Component, private juce::Timer
         g.setColour (juce::Colours::white.withAlpha (0.06f));
         g.drawHorizontalLine ((int) b.getCentreY(), b.getX() + 4.f, b.getRight() - 4.f);
     }
+};
+
+struct FilterResponseView : public juce::Component, private juce::Timer
+{
+    juce::AudioProcessorValueTreeState& parameters;
+    explicit FilterResponseView (juce::AudioProcessorValueTreeState& state) : parameters (state)
+    {
+        startTimerHz (12);
+    }
+    void timerCallback() override { repaint(); }
+    void paint (juce::Graphics&) override;
+};
+
+class OscillatorModuleStrip : public juce::Component, private juce::Timer
+{
+    struct ModuleCard : public juce::Component
+    {
+        GravProc& processor;
+        const int index;
+        juce::ComboBox kind;
+        juce::ToggleButton enabled { "ON" }, filterSend { "FILTER" }, loop { "LOOP" };
+        juce::TextButton sampleButton { "LOAD SAMPLE" };
+        std::array<std::unique_ptr<Knob>, OSC_PARAM_COUNT> knobs;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> filterAttachment, loopAttachment;
+        std::unique_ptr<juce::FileChooser> chooser;
+        std::array<int, OSC_PARAM_COUNT> visibleParams {};
+        int visibleParamCount = 0;
+        OscillatorKind currentKind = OscillatorKind::wavetable;
+        juce::String sampleStatus;
+
+        ModuleCard (GravProc&, int);
+        void refresh (const OscillatorSlot*);
+        void paint (juce::Graphics&) override;
+        void resized() override;
+        void updateVisibleControls();
+        void showSampleChooser();
+    };
+
+public:
+    explicit OscillatorModuleStrip (GravProc&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    GravProc& processor;
+    juce::Viewport viewport;
+    juce::Component content;
+    std::array<std::unique_ptr<ModuleCard>, OscillatorRackState::maxSlots> cards;
+    int displayedCount = 0;
+    void timerCallback() override;
+    void refreshRack();
+};
+
+struct EnvelopePreview : public juce::Component, private juce::Timer
+{
+    juce::AudioProcessorValueTreeState& parameters;
+
+    explicit EnvelopePreview (juce::AudioProcessorValueTreeState& state) : parameters (state)
+    {
+        startTimerHz (20);
+    }
+
+    void timerCallback() override { repaint(); }
+    void paint (juce::Graphics&) override;
+    void drawEnvelope (juce::Graphics&, juce::Rectangle<float>, const char*,
+                       const char*, const char*, const char*, const char*, const juce::Colour&);
 };
 
 // ------------------------------------------------------------------ mod matrix
@@ -357,11 +546,14 @@ private:
     juce::OwnedArray<juce::Component> owned;
     juce::OwnedArray<Panel> panels;
 
-    GravityView viz;
     MatrixView matrix;
-    WaveView wave;
+    FilterResponseView filterResponse;
+    OscillatorModuleStrip oscillatorModules;
+    EnvelopePreview envelopes;
     juce::Component pages[3];
-    juce::TextButton tabs[3], prevBtn, nextBtn, presetBtn;
+    juce::TextButton tabs[3], prevBtn, nextBtn, presetBtn, rackBtn, aboutBtn;
+    AboutScreen aboutScreen;
+    OscillatorRackScreen rackScreen;
     Panel* macroPanel = nullptr;
     int shownPreset = -1;
 

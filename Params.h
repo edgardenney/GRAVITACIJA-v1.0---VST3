@@ -25,6 +25,50 @@ enum Prm {
     P_COUNT
 };
 
+enum OscillatorParam
+{
+    OP_LEVEL, OP_OCT, OP_SEMI, OP_FINE, OP_DETUNE, OP_PAN, OP_PHASE, OP_WAVE, OP_WARP,
+    OP_UNISON, OP_SPREAD, OP_SAMPLE_START, OP_SAMPLE_END, OP_GRAIN_SIZE, OP_GRAIN_DENSITY,
+    OP_GRAIN_POSITION, OP_BASS_SHAPE, OP_LOOP, OP_FILTER, OSC_PARAM_COUNT
+};
+
+struct OscillatorParamSpec
+{
+    const char* id;
+    const char* name;
+    float mn, mx, df, skew;
+    int kind;
+    const char* choices;
+};
+
+inline const OscillatorParamSpec kOscillatorParamSpecs[OSC_PARAM_COUNT] = {
+    { "level",          "Level",          0.f, 1.f, 0.65f, 1.f, 0, "" },
+    { "oct",            "Octave",        -4.f, 4.f, 0.f,   1.f, 1, "" },
+    { "semi",           "Semitone",     -12.f, 12.f, 0.f,  1.f, 1, "" },
+    { "fine",           "Fine",        -100.f, 100.f, 0.f, 1.f, 0, "" },
+    { "detune",         "Detune",        0.f, 1.f, 0.2f,  1.f, 0, "" },
+    { "pan",            "Pan",          -1.f, 1.f, 0.f,   1.f, 0, "" },
+    { "phase",          "Phase",         0.f, 1.f, 0.f,   1.f, 0, "" },
+    { "wave",           "Wave",          0.f, 1.f, 0.25f, 1.f, 0, "" },
+    { "warp",           "Warp",          0.f, 1.f, 0.f,   1.f, 0, "" },
+    { "unison",         "Unison",        1.f, 7.f, 1.f,   1.f, 1, "" },
+    { "spread",         "Spread",        0.f, 1.f, 0.6f, 1.f, 0, "" },
+    { "sample_start",   "Start",         0.f, 1.f, 0.f,   1.f, 0, "" },
+    { "sample_end",     "End",           0.f, 1.f, 1.f,   1.f, 0, "" },
+    { "grain_size",     "Grain Size",  0.01f, 0.5f, 0.12f, 0.4f, 0, "" },
+    { "grain_density",  "Density",       1.f, 60.f, 12.f, 0.4f, 0, "" },
+    { "grain_position", "Position",      0.f, 1.f, 0.5f,  1.f, 0, "" },
+    { "bass_shape",     "Waveform",      0.f, 3.f, 0.f,   1.f, 2, "Sine|Triangle|Saw|Square" },
+    { "loop",           "Loop Sample",   0.f, 1.f, 0.f,   1.f, 3, "" },
+    { "filter",         "Filter Send",   0.f, 1.f, 1.f,   1.f, 3, "" }
+};
+
+inline juce::String oscillatorParamID (int slot, int param)
+{
+    jassert (slot >= 0 && slot < 32 && param >= 0 && param < OSC_PARAM_COUNT);
+    return "osc" + juce::String (slot + 1) + "_" + kOscillatorParamSpecs[param].id;
+}
+
 struct Spec { const char* id; const char* name; float mn, mx, df, skew; int kind; const char* choices; };
 // kind: 0 = float, 1 = int, 2 = choice
 
@@ -116,5 +160,29 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
             l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { s.id, 1 }, nm, r, s.df));
         }
     }
+
+    for (int slot = 0; slot < 32; ++slot)
+        for (int index = 0; index < OSC_PARAM_COUNT; ++index)
+        {
+            const auto& spec = kOscillatorParamSpecs[index];
+            const auto id = oscillatorParamID (slot, index);
+            const auto name = "OSC " + juce::String (slot + 1) + " " + spec.name;
+            if (spec.kind == 2)
+                l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { id, 1 }, name,
+                           juce::StringArray::fromTokens (spec.choices, "|", ""), (int) spec.df));
+            else if (spec.kind == 1)
+                l.add (std::make_unique<juce::AudioParameterInt> (juce::ParameterID { id, 1 }, name,
+                           (int) spec.mn, (int) spec.mx, (int) spec.df));
+            else if (spec.kind == 3)
+                l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { id, 1 }, name,
+                           spec.df >= 0.5f));
+            else
+            {
+                juce::NormalisableRange<float> range (spec.mn, spec.mx);
+                range.skew = spec.skew;
+                l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name,
+                           range, spec.df));
+            }
+        }
     return l;
 }
