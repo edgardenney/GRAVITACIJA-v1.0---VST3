@@ -17,6 +17,7 @@ The VST3 bundle is written under `build/CoreSynth_artefacts/`. The matching stan
 
 - MIDI note input, polyphonic wavetable synthesis, and stereo audio output.
 - Master volume control and a basic factory-preset browser.
+- Resizable, adaptive interface with live gravity visualization, wavetable preview, and parameter-driven amp/mod envelope displays.
 - JUCE AudioProcessorValueTreeState serialization for saving and restoring plugin state with a host project.
 - CORE//SYNTH identity and an About screen crediting Edgars Dzenis.
 

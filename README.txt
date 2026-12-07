@@ -8,6 +8,8 @@ The VST3 instrument includes the existing wavetable and gravity oscillators,
 stereo audio output, master volume, factory presets, and host project state
 save/restore. CMake fetches JUCE 8.0.4 and the GitHub Actions workflow builds
 Windows and universal macOS VST3 artifacts.
+The resizable interface includes live gravity and wavetable displays plus
+envelope previews that follow the amp and modulation controls.
 
 The oscillator rack manages up to 32 parallel wavetable or gravity slots.
 Slots can be added, removed, duplicated, reordered, enabled, and restored with

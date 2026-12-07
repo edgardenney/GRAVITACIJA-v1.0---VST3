@@ -181,8 +181,10 @@ struct Knob : public juce::Component
     void resized() override
     {
         auto r = getLocalBounds();
-        l.setBounds (r.removeFromBottom (14));
-        s.setBounds (r);
+        l.setBounds (r.removeFromBottom (18));
+        const auto dialArea = r.reduced (2);
+        const int diameter = juce::jmin (84, dialArea.getWidth(), dialArea.getHeight());
+        s.setBounds (dialArea.withSizeKeepingCentre (diameter, diameter));
     }
 };
 
@@ -240,10 +242,14 @@ struct Panel : public juce::Component
         }
         if (items.empty()) return;
         const int cw = r.getWidth() / cols;
+        const int rowCount = (int) (items.size() + (size_t) cols - 1) / cols;
+        const int rowHeight = juce::jmax (1, juce::jmin (r.getHeight() / rowCount,
+                                                         juce::jmax (cellH, 120)));
+        r.removeFromTop (juce::jmax (0, (r.getHeight() - rowHeight * rowCount) / 2));
         int row = 0, col = 0;
         for (auto* c : items)
         {
-            c->setBounds (r.getX() + col * cw, r.getY() + row * cellH, cw, cellH);
+            c->setBounds (r.getX() + col * cw, r.getY() + row * rowHeight, cw, rowHeight);
             if (++col == cols) { col = 0; ++row; }
         }
     }
@@ -358,6 +364,21 @@ struct WaveView : public juce::Component, private juce::Timer
     }
 };
 
+struct EnvelopePreview : public juce::Component, private juce::Timer
+{
+    juce::AudioProcessorValueTreeState& parameters;
+
+    explicit EnvelopePreview (juce::AudioProcessorValueTreeState& state) : parameters (state)
+    {
+        startTimerHz (20);
+    }
+
+    void timerCallback() override { repaint(); }
+    void paint (juce::Graphics&) override;
+    void drawEnvelope (juce::Graphics&, juce::Rectangle<float>, const char*,
+                       const char*, const char*, const char*, const char*, const juce::Colour&);
+};
+
 // ------------------------------------------------------------------ mod matrix
 struct MatrixView : public juce::Component
 {
@@ -445,6 +466,7 @@ private:
     GravityView viz;
     MatrixView matrix;
     WaveView wave;
+    EnvelopePreview envelopes;
     juce::Component pages[3];
     juce::TextButton tabs[3], prevBtn, nextBtn, presetBtn, rackBtn, aboutBtn;
     AboutScreen aboutScreen;

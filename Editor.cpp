@@ -197,14 +197,14 @@ Knob* GravEditor::addKnob (Panel& p, int idx, const String& label)
 }
 
 GravEditor::GravEditor (GravProc& p)
-    : AudioProcessorEditor (&p), proc (p), viz (p), matrix (p.apvts), wave (p.apvts), rackScreen (p)
+    : AudioProcessorEditor (&p), proc (p), viz (p), matrix (p.apvts), wave (p.apvts),
+      envelopes (p.apvts), rackScreen (p)
 {
     setLookAndFeel (&laf);
     addAndMakeVisible (viz);
 
     // ---- macros + master (next to the visualiser)
-    macroPanel = newPanel ("Macros  /  Master", 4, 100);
-    macroPanel->caption = "Route macros anywhere in the Modulation tab.";
+    macroPanel = newPanel ("Macros  /  Master", 5, 100);
     addKnob (*macroPanel, MAC1, "Macro 1"); addKnob (*macroPanel, MAC2, "Macro 2");
     addKnob (*macroPanel, MAC3, "Macro 3"); addKnob (*macroPanel, MAC4, "Macro 4");
     addKnob (*macroPanel, M_VOL, "Master");
@@ -230,6 +230,7 @@ GravEditor::GravEditor (GravProc& p)
         addKnob (*f, F_DRIVE, "Drive"); addKnob (*f, F_KEY, "Key Trk");
 
         auto* e = newPanel ("Envelopes  -  Amp / Mod", 4, 84);
+        e->setExtra (&envelopes, 64);
         addKnob (*e, AE_A, "Amp A"); addKnob (*e, AE_D, "Amp D"); addKnob (*e, AE_S, "Amp S"); addKnob (*e, AE_R, "Amp R");
         addKnob (*e, ME_A, "Mod A"); addKnob (*e, ME_D, "Mod D"); addKnob (*e, ME_S, "Mod S"); addKnob (*e, ME_R, "Mod R");
 
@@ -296,7 +297,9 @@ GravEditor::GravEditor (GravProc& p)
     showPage (0);
     updatePresetText();
     startTimerHz (10);
-    setSize (1120, 650);
+    setResizable (true, true);
+    setResizeLimits (1080, 760, 1800, 1200);
+    setSize (1240, 840);
 }
 
 GravEditor::~GravEditor() { setLookAndFeel (nullptr); }
@@ -337,6 +340,91 @@ void GravEditor::showPresetMenu()
     }
     menu.showMenuAsync (PopupMenu::Options().withTargetComponent (&presetBtn),
                         [this] (int result) { if (result > 0) proc.setPreset (result - 1); });
+}
+
+void EnvelopePreview::drawEnvelope (Graphics& g, Rectangle<float> area, const char* label,
+                                    const char* attackId, const char* decayId, const char* sustainId,
+                                    const char* releaseId, const Colour& colour)
+{
+    const auto read = [this] (const char* id, float fallback)
+    {
+        if (auto* value = parameters.getRawParameterValue (id))
+            return value->load();
+        return fallback;
+    };
+
+    const float attack = juce::jmax (0.001f, read (attackId, 0.1f));
+    const float decay = juce::jmax (0.001f, read (decayId, 0.2f));
+    const float sustain = juce::jlimit (0.f, 1.f, read (sustainId, 0.5f));
+    const float release = juce::jmax (0.001f, read (releaseId, 0.3f));
+    const auto bounds = area.reduced (1.f);
+
+    g.setColour (Colour (0xff0a0c1e));
+    g.fillRoundedRectangle (bounds, 7.f);
+    g.setColour (colour.withAlpha (0.8f));
+    g.setFont (Font (FontOptions (9.f, Font::bold)));
+    g.drawText (label, bounds.toNearestInt().reduced (8, 3).removeFromTop (12),
+                Justification::centredLeft);
+
+    const float left = bounds.getX() + 28.f;
+    const float right = bounds.getRight() - 8.f;
+    const float top = bounds.getY() + 17.f;
+    const float bottom = bounds.getBottom() - 5.f;
+    const float width = juce::jmax (1.f, right - left);
+    const float height = juce::jmax (1.f, bottom - top);
+    const auto baseline = bottom;
+    const auto peak = top + 2.f;
+    const auto sustainY = bottom - height * sustain;
+
+    for (int i = 1; i < 3; ++i)
+    {
+        const float y = top + height * (float) i / 3.f;
+        g.setColour (pal::edge.withAlpha (0.45f));
+        g.drawHorizontalLine ((int) y, left, right);
+    }
+
+    const float attackWeight = std::log1p (attack * 8.f);
+    const float decayWeight = std::log1p (decay * 8.f);
+    const float releaseWeight = std::log1p (release * 8.f);
+    const float sustainWeight = 0.8f;
+    const float totalWeight = attackWeight + decayWeight + sustainWeight + releaseWeight;
+    const float attackX = left + width * attackWeight / totalWeight;
+    const float decayX = attackX + width * decayWeight / totalWeight;
+    const float releaseX = decayX + width * sustainWeight / totalWeight;
+
+    Path curve;
+    curve.startNewSubPath (left, baseline);
+    curve.lineTo (attackX, peak);
+    curve.lineTo (decayX, sustainY);
+    curve.lineTo (releaseX, sustainY);
+    curve.lineTo (right, baseline);
+    g.setColour (colour.withAlpha (0.16f));
+    Path fill = curve;
+    fill.lineTo (right, baseline);
+    fill.lineTo (left, baseline);
+    fill.closeSubPath();
+    g.fillPath (fill);
+    g.setColour (colour);
+    g.strokePath (curve, PathStrokeType (1.8f, PathStrokeType::curved, PathStrokeType::rounded));
+    for (const auto point : { Point<float> (attackX, peak), Point<float> (decayX, sustainY) })
+    {
+        g.setColour (Colour (0xff0a0c1e));
+        g.fillEllipse (point.x - 3.f, point.y - 3.f, 6.f, 6.f);
+        g.setColour (colour);
+        g.drawEllipse (point.x - 3.f, point.y - 3.f, 6.f, 6.f, 1.f);
+    }
+}
+
+void EnvelopePreview::paint (Graphics& g)
+{
+    auto area = getLocalBounds().toFloat().reduced (2.f, 1.f);
+    const float gap = 5.f;
+    const float rowHeight = (area.getHeight() - gap) * 0.5f;
+    drawEnvelope (g, area.removeFromTop (rowHeight), "AMP",
+                  "ae_a", "ae_d", "ae_s", "ae_r", pal::cyan);
+    area.removeFromTop (gap);
+    drawEnvelope (g, area, "MOD",
+                  "me_a", "me_d", "me_s", "me_r", pal::mag);
 }
 
 void GravEditor::paint (Graphics& g)
@@ -390,8 +478,9 @@ void GravEditor::resized()
 
     // top row: visualiser + macros
     r.removeFromTop (8);
-    auto top = r.removeFromTop (250);
-    viz.setBounds (top.removeFromLeft (560));
+    auto top = r.removeFromTop (224);
+    const int visualiserWidth = jlimit (440, 600, (int) (top.getWidth() * 0.46f));
+    viz.setBounds (top.removeFromLeft (visualiserWidth));
     top.removeFromLeft (12);
     macroPanel->setBounds (top);
 
@@ -403,21 +492,26 @@ void GravEditor::resized()
     const int W = r.getWidth(), H = r.getHeight();
     aboutScreen.setBounds (getLocalBounds());
     rackScreen.setBounds (getLocalBounds());
-    auto sound = Rectangle<int> (0, 0, W, H);
-    auto cut = [&] (int w) { auto b = sound.removeFromLeft (w); sound.removeFromLeft (8); return b; };
-    panels[1]->setBounds (cut (380));   // Osc A
-    panels[2]->setBounds (cut (270));   // Osc B
-    panels[3]->setBounds (cut (160));   // Filter
-    panels[4]->setBounds (sound);       // Envelopes
+    const int gap = 10;
+    const int topHeight = (H - gap) / 2;
+    const int oscAWidth = (W - 2 * gap) * 44 / 100;
+    const int oscBWidth = (W - 2 * gap) * 30 / 100;
+    panels[1]->setBounds (0, 0, oscAWidth, topHeight); // Osc A
+    panels[2]->setBounds (oscAWidth + gap, 0, oscBWidth, topHeight); // Osc B
+    panels[3]->setBounds (oscAWidth + oscBWidth + 2 * gap, 0,
+                          W - oscAWidth - oscBWidth - 2 * gap, topHeight); // Filter
+    panels[4]->setBounds (0, topHeight + gap, W, H - topHeight - gap); // Envelopes
 
     // modulation page
-    panels[5]->setBounds (0, 0, 200, 148);
-    panels[6]->setBounds (0, 156, 200, H - 156);
-    panels[7]->setBounds (208, 0, W - 208, H);
+    const int lfoWidth = 210, lfoGap = 10;
+    const int lfoHeight = (H - lfoGap) / 2;
+    panels[5]->setBounds (0, 0, lfoWidth, lfoHeight);
+    panels[6]->setBounds (0, lfoHeight + lfoGap, lfoWidth, H - lfoHeight - lfoGap);
+    panels[7]->setBounds (lfoWidth + lfoGap, 0, W - lfoWidth - lfoGap, H);
 
     // effects page
-    const int fw = (W - 16) / 3;
-    panels[8]->setBounds (0, 0, fw, 150);
-    panels[9]->setBounds (fw + 8, 0, fw, 150);
-    panels[10]->setBounds ((fw + 8) * 2, 0, fw, 150);
+    const int fw = (W - 2 * gap) / 3;
+    panels[8]->setBounds (0, 0, fw, H);
+    panels[9]->setBounds (fw + gap, 0, fw, H);
+    panels[10]->setBounds ((fw + gap) * 2, 0, W - (fw + gap) * 2, H);
 }
