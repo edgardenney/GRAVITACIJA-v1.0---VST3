@@ -201,14 +201,6 @@ GravEditor::GravEditor (GravProc& p)
       envelopes (p.apvts), rackScreen (p)
 {
     setLookAndFeel (&laf);
-    addAndMakeVisible (viz);
-
-    // ---- macros + master (next to the visualiser)
-    macroPanel = newPanel ("Macros  /  Master", 5, 100);
-    addKnob (*macroPanel, MAC1, "Macro 1"); addKnob (*macroPanel, MAC2, "Macro 2");
-    addKnob (*macroPanel, MAC3, "Macro 3"); addKnob (*macroPanel, MAC4, "Macro 4");
-    addKnob (*macroPanel, M_VOL, "Master");
-    addAndMakeVisible (*macroPanel);
 
     // ---- SOUND page
     {
@@ -220,6 +212,7 @@ GravEditor::GravEditor (GravProc& p)
         addKnob (*a, A_SPREAD, "Spread");
 
         auto* b = newPanel ("Osc B  -  Gravity", 4, 84);
+        b->setExtra (&viz, 154);
         addKnob (*b, B_LEVEL, "Level"); addKnob (*b, B_PULL, "Pull"); addKnob (*b, B_CHAOS, "Chaos");
         addKnob (*b, B_BRIGHT, "Bright"); addKnob (*b, B_OCT, "Octave"); addKnob (*b, B_SWIRL, "Swirl");
         addKnob (*b, SUB_LEVEL, "Sub"); addKnob (*b, NOISE_LEVEL, "Noise");
@@ -230,11 +223,20 @@ GravEditor::GravEditor (GravProc& p)
         addKnob (*f, F_DRIVE, "Drive"); addKnob (*f, F_KEY, "Key Trk");
 
         auto* e = newPanel ("Envelopes  -  Amp / Mod", 4, 84);
-        e->setExtra (&envelopes, 64);
+        e->setExtra (&envelopes, 88);
         addKnob (*e, AE_A, "Amp A"); addKnob (*e, AE_D, "Amp D"); addKnob (*e, AE_S, "Amp S"); addKnob (*e, AE_R, "Amp R");
         addKnob (*e, ME_A, "Mod A"); addKnob (*e, ME_D, "Mod D"); addKnob (*e, ME_S, "Mod S"); addKnob (*e, ME_R, "Mod R");
 
         for (auto* pn : { a, b, f, e }) pages[0].addAndMakeVisible (*pn);
+    }
+
+    // ---- performance macros
+    {
+        macroPanel = newPanel ("Macros  /  Master", 3, 92);
+        addKnob (*macroPanel, MAC1, "Macro 1"); addKnob (*macroPanel, MAC2, "Macro 2");
+        addKnob (*macroPanel, MAC3, "Macro 3"); addKnob (*macroPanel, MAC4, "Macro 4");
+        addKnob (*macroPanel, M_VOL, "Master");
+        pages[0].addAndMakeVisible (*macroPanel);
     }
 
     // ---- MODULATION page
@@ -298,8 +300,8 @@ GravEditor::GravEditor (GravProc& p)
     updatePresetText();
     startTimerHz (10);
     setResizable (true, true);
-    setResizeLimits (1080, 760, 1800, 1200);
-    setSize (1240, 840);
+    setResizeLimits (1100, 760, 1800, 1200);
+    setSize (1280, 860);
 }
 
 GravEditor::~GravEditor() { setLookAndFeel (nullptr); }
@@ -429,15 +431,16 @@ void EnvelopePreview::paint (Graphics& g)
 
 void GravEditor::paint (Graphics& g)
 {
-    g.setGradientFill (ColourGradient (Colour (0xff0d1030), 0.f, 0.f, pal::bg, (float) getWidth(), (float) getHeight(), false));
+    g.setGradientFill (ColourGradient (Colour (0xff151d22), 0.f, 0.f,
+                                       pal::bg, (float) getWidth(), (float) getHeight(), false));
     g.fillAll();
 
-    // subtle starfield
-    Random r (7);
-    for (int i = 0; i < 90; ++i)
+    g.setColour (pal::cyan.withAlpha (0.025f));
+    for (int x = 20; x < getWidth(); x += 48)
+        g.drawVerticalLine (x, 62.f, (float) getHeight());
+    for (int y = 80; y < getHeight(); y += 48)
     {
-        g.setColour (Colours::white.withAlpha (r.nextFloat() * 0.12f));
-        g.fillEllipse (r.nextFloat() * (float) getWidth(), r.nextFloat() * (float) getHeight(), 1.6f, 1.6f);
+        g.drawHorizontalLine (y, 0.f, (float) getWidth());
     }
 
     // logo
@@ -448,11 +451,13 @@ void GravEditor::paint (Graphics& g)
     g.setColour (Colours::white);
     g.fillEllipse (30.f, 27.f, 6.f, 6.f);
     g.setGradientFill (ColourGradient (pal::cyan, 20.f, 10.f, pal::mag, 260.f, 44.f, false));
-    g.setFont (Font (FontOptions (30.f, Font::bold)));
-    g.drawText ("CORE//SYNTH", 60, 10, 260, 40, Justification::centredLeft);
+    g.setFont (Font (FontOptions (28.f, Font::bold)));
+    g.drawText ("CORE//SYNTH", 60, 8, 260, 38, Justification::centredLeft);
     g.setColour (pal::dim);
     g.setFont (Font (FontOptions (10.f)));
     g.drawText ("GRAVITY-DRIVEN HYBRID SYNTHESIZER", 62, 46, 300, 12, Justification::centredLeft);
+    g.setColour (pal::edge.withAlpha (0.9f));
+    g.drawHorizontalLine (59, 16.f, (float) getWidth() - 16.f);
 }
 
 void GravEditor::resized()
@@ -476,34 +481,31 @@ void GravEditor::resized()
     presetArea.removeFromRight (4);
     presetBtn.setBounds (presetArea);
 
-    // top row: visualiser + macros
+    // Main pages fill the remaining editor area.
     r.removeFromTop (8);
-    auto top = r.removeFromTop (224);
-    const int visualiserWidth = jlimit (440, 600, (int) (top.getWidth() * 0.46f));
-    viz.setBounds (top.removeFromLeft (visualiserWidth));
-    top.removeFromLeft (12);
-    macroPanel->setBounds (top);
-
-    // pages
-    r.removeFromTop (12);
-    r.removeFromBottom (14);
+    r.removeFromBottom (12);
     for (int i = 0; i < 3; ++i) pages[i].setBounds (r);
 
     const int W = r.getWidth(), H = r.getHeight();
     aboutScreen.setBounds (getLocalBounds());
     rackScreen.setBounds (getLocalBounds());
-    const int gap = 10;
-    const int topHeight = (H - gap) / 2;
-    const int oscAWidth = (W - 2 * gap) * 44 / 100;
-    const int oscBWidth = (W - 2 * gap) * 30 / 100;
-    panels[1]->setBounds (0, 0, oscAWidth, topHeight); // Osc A
-    panels[2]->setBounds (oscAWidth + gap, 0, oscBWidth, topHeight); // Osc B
-    panels[3]->setBounds (oscAWidth + oscBWidth + 2 * gap, 0,
+    const int gap = 12;
+    const int topHeight = (H - gap) * 53 / 100;
+    const int topWidth = W - 2 * gap;
+    const int oscAWidth = topWidth * 40 / 100;
+    const int oscBWidth = topWidth * 35 / 100;
+    panels[0]->setBounds (0, 0, oscAWidth, topHeight); // Wavetable oscillator
+    panels[1]->setBounds (oscAWidth + gap, 0, oscBWidth, topHeight); // Gravity oscillator
+    panels[2]->setBounds (oscAWidth + oscBWidth + 2 * gap, 0,
                           W - oscAWidth - oscBWidth - 2 * gap, topHeight); // Filter
-    panels[4]->setBounds (0, topHeight + gap, W, H - topHeight - gap); // Envelopes
+    const int bottomY = topHeight + gap;
+    const int bottomHeight = H - bottomY;
+    const int envelopeWidth = (W - gap) * 62 / 100;
+    panels[3]->setBounds (0, bottomY, envelopeWidth, bottomHeight); // Envelopes
+    panels[4]->setBounds (envelopeWidth + gap, bottomY, W - envelopeWidth - gap, bottomHeight); // Macros
 
     // modulation page
-    const int lfoWidth = 210, lfoGap = 10;
+    const int lfoWidth = 230, lfoGap = 12;
     const int lfoHeight = (H - lfoGap) / 2;
     panels[5]->setBounds (0, 0, lfoWidth, lfoHeight);
     panels[6]->setBounds (0, lfoHeight + lfoGap, lfoWidth, H - lfoHeight - lfoGap);

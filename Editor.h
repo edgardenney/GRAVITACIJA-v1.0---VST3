@@ -5,8 +5,8 @@
 
 namespace pal
 {
-    inline const juce::Colour bg (0xff080915), panel (0xff10132a), edge (0xff262b4d), cyan (0xff5ef2ff),
-                              mag (0xffff5ecb), amber (0xffffc857), text (0xffd9e2ff), dim (0xff7a84b0);
+    inline const juce::Colour bg (0xff0b1014), panel (0xff171e24), edge (0xff303b43), cyan (0xff54d9d0),
+                              mag (0xffffae59), amber (0xffffce72), text (0xffe5edf0), dim (0xff92a0a9);
 }
 
 struct AboutScreen : public juce::Component
@@ -98,21 +98,43 @@ struct GravLAF : public juce::LookAndFeel_V4
     GravLAF()
     {
         using namespace juce;
-        setColour (ComboBox::backgroundColourId, Colour (0xff181c38));
+        setColour (ComboBox::backgroundColourId, Colour (0xff20282e));
         setColour (ComboBox::outlineColourId, pal::edge);
         setColour (ComboBox::textColourId, pal::text);
         setColour (ComboBox::arrowColourId, pal::cyan);
-        setColour (PopupMenu::backgroundColourId, Colour (0xff12152b));
+        setColour (PopupMenu::backgroundColourId, Colour (0xff141a1f));
         setColour (PopupMenu::textColourId, pal::text);
         setColour (PopupMenu::highlightedBackgroundColourId, pal::cyan.withAlpha (0.25f));
         setColour (PopupMenu::highlightedTextColourId, Colours::white);
         setColour (Label::textColourId, pal::text);
         setColour (Slider::textBoxTextColourId, pal::text);
         setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
-        setColour (TextButton::buttonColourId, Colour (0xff181c38));
-        setColour (TextButton::buttonOnColourId, pal::cyan.withAlpha (0.3f));
+        setColour (TextButton::buttonColourId, Colour (0xff20282e));
+        setColour (TextButton::buttonOnColourId, pal::cyan.withAlpha (0.24f));
         setColour (TextButton::textColourOffId, pal::text);
         setColour (TextButton::textColourOnId, Colours::white);
+        setColour (ComboBox::buttonColourId, Colour (0xff20282e));
+        setColour (ToggleButton::textColourId, pal::text);
+    }
+
+    void drawButtonBackground (juce::Graphics& g, juce::Button& button, const juce::Colour&,
+                               bool highlighted, bool down) override
+    {
+        auto bounds = button.getLocalBounds().toFloat().reduced (1.f);
+        auto fill = button.getToggleState() ? juce::Colour (0xff214044)
+                                           : juce::Colour (0xff20282e);
+        if (highlighted || down)
+            fill = fill.brighter (down ? 0.12f : 0.06f);
+        g.setColour (fill);
+        g.fillRoundedRectangle (bounds, 6.f);
+        g.setColour (button.getToggleState() ? pal::cyan.withAlpha (0.8f) : pal::edge);
+        g.drawRoundedRectangle (bounds, 6.f, 1.f);
+        if (button.getToggleState())
+        {
+            g.setColour (pal::cyan);
+            g.fillRoundedRectangle (bounds.getX() + 5.f, bounds.getBottom() - 3.f,
+                                    juce::jmax (8.f, bounds.getWidth() - 10.f), 2.f, 1.f);
+        }
     }
 
     void drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
@@ -122,7 +144,7 @@ struct GravLAF : public juce::LookAndFeel_V4
         const float r = juce::jmin (b.getWidth(), b.getHeight()) * 0.5f;
         const auto c = b.getCentre();
 
-        g.setColour (juce::Colour (0xff171b36));
+        g.setColour (juce::Colour (0xff20282e));
         g.fillEllipse (c.x - r * 0.78f, c.y - r * 0.78f, r * 1.56f, r * 1.56f);
 
         juce::Path track;
@@ -214,15 +236,18 @@ struct Panel : public juce::Component
     void paint (juce::Graphics& g) override
     {
         auto b = getLocalBounds().toFloat().reduced (1.f);
-        g.setGradientFill (juce::ColourGradient (pal::panel.brighter (0.08f), 0.f, 0.f, pal::panel, 0.f, b.getHeight(), false));
+        g.setGradientFill (juce::ColourGradient (pal::panel.brighter (0.04f), 0.f, 0.f,
+                                                 pal::panel.darker (0.12f), 0.f, b.getHeight(), false));
         g.fillRoundedRectangle (b, 12.f);
         g.setColour (pal::edge);
         g.drawRoundedRectangle (b, 12.f, 1.2f);
-        g.setGradientFill (juce::ColourGradient (pal::cyan, 0.f, 12.f, pal::mag, 0.f, 26.f, false));
-        g.fillRoundedRectangle (14.f, 12.f, 3.f, 13.f, 1.5f);
+        g.setGradientFill (juce::ColourGradient (pal::cyan, 12.f, 0.f, pal::mag, 120.f, 0.f, false));
+        g.fillRoundedRectangle (14.f, 13.f, 3.f, 12.f, 1.5f);
         g.setColour (pal::text);
-        g.setFont (juce::Font (juce::FontOptions (12.f, juce::Font::bold)));
-        g.drawText (title.toUpperCase(), 24, 8, getWidth() - 30, 20, juce::Justification::centredLeft);
+        g.setFont (juce::Font (juce::FontOptions (11.f, juce::Font::bold)));
+        g.drawText (title.toUpperCase(), 24, 7, getWidth() - 30, 22, juce::Justification::centredLeft);
+        g.setColour (pal::edge.withAlpha (0.65f));
+        g.drawHorizontalLine (31, 14.f, (float) getWidth() - 14.f);
         if (caption.isNotEmpty())
         {
             g.setColour (pal::dim);
@@ -234,7 +259,7 @@ struct Panel : public juce::Component
     void resized() override
     {
         auto r = getLocalBounds().reduced (8);
-        r.removeFromTop (24);
+        r.removeFromTop (28);
         if (extra != nullptr)
         {
             extra->setBounds (extraH > 0 ? r.removeFromTop (extraH) : r);
@@ -276,7 +301,8 @@ struct GravityView : public juce::Component, private juce::Timer
         g.saveState();
         g.reduceClipRegion (clip);
 
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff10143a), b.getCentre(), juce::Colour (0xff04050c), b.getTopLeft(), true));
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff172128), b.getCentre(),
+                                                  juce::Colour (0xff080c10), b.getTopLeft(), true));
         g.fillRect (b);
 
         if (! trail.isValid() || trail.getWidth() != w || trail.getHeight() != h)
@@ -303,7 +329,7 @@ struct GravityView : public juce::Component, private juce::Timer
                 a = juce::jlimit (0.f, 1.f, a);
                 energy += a;
                 const float px = c.x + x * sx, py = c.y + y * sy;
-                const auto col = juce::Colour::fromHSV (0.5f + (float) i * 0.026f, 0.75f, 1.f, 1.f);
+                const auto col = i % 3 == 0 ? pal::mag : (i % 3 == 1 ? pal::cyan : pal::amber);
                 const float r = 2.f + a * 7.f;
                 tg.setColour (col.withAlpha (0.16f));
                 tg.fillEllipse (px - r * 2.2f, py - r * 2.2f, r * 4.4f, r * 4.4f);
@@ -342,7 +368,7 @@ struct WaveView : public juce::Component, private juce::Timer
     void paint (juce::Graphics& g) override
     {
         auto b = getLocalBounds().toFloat();
-        g.setColour (juce::Colour (0xff0a0c1e));
+        g.setColour (juce::Colour (0xff0d1318));
         g.fillRoundedRectangle (b, 8.f);
         const float pos = a.getRawParameterValue ("a_wave")->load();
         const float warp = a.getRawParameterValue ("a_warp")->load();
