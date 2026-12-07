@@ -1,2 +1,23 @@
-# GRAVITACIJA-v1.0---VST3
-v1.0 - VST3
+# CORE//SYNTH
+
+CORE//SYNTH is a JUCE-based, MIDI-playable VST3 instrument by Edgars Dzenis. This first build keeps the existing wavetable/gravity oscillator engine, stereo audio path, master level, factory-preset browser, and host state serialization while making the project buildable from its current root-level source files.
+
+## Build
+
+Requirements: CMake 3.22 or newer, Git, and a C++17 compiler (Visual Studio 2022 or newer on Windows; Xcode command-line tools on macOS). JUCE 8.0.4 is fetched by CMake.
+
+```powershell
+cmake -S . -B build
+cmake --build build --config Release --target CoreSynth_VST3
+```
+
+The VST3 bundle is written under `build/CoreSynth_artefacts/`. The matching standalone target can be built with `--target CoreSynth_Standalone`.
+
+## First-build features
+
+- MIDI note input, polyphonic wavetable synthesis, and stereo audio output.
+- Master volume control and a basic factory-preset browser.
+- JUCE AudioProcessorValueTreeState serialization for saving and restoring plugin state with a host project.
+- CORE//SYNTH identity and an About screen crediting Edgars Dzenis.
+
+The GitHub Actions workflow builds Windows and universal macOS VST3 artifacts. Load verification in a DAW requires a compatible VST3 host; no DAW is bundled with this project.

@@ -7,6 +7,53 @@ namespace pal
                               mag (0xffff5ecb), amber (0xffffc857), text (0xffd9e2ff), dim (0xff7a84b0);
 }
 
+struct AboutScreen : public juce::Component
+{
+    juce::TextButton closeButton { "CLOSE" };
+
+    AboutScreen() { addAndMakeVisible (closeButton); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colours::black.withAlpha (0.78f));
+
+        auto card = getLocalBounds().toFloat().withSizeKeepingCentre (640.f, 360.f);
+        g.setColour (pal::panel);
+        g.fillRoundedRectangle (card, 18.f);
+        g.setColour (pal::edge);
+        g.drawRoundedRectangle (card, 18.f, 1.5f);
+
+        const auto centre = card.getCentre();
+        g.setColour (pal::cyan.withAlpha (0.7f));
+        g.drawEllipse (centre.x - 42.f, card.getY() + 38.f, 84.f, 84.f, 1.5f);
+        g.setColour (pal::mag.withAlpha (0.8f));
+        g.drawEllipse (centre.x - 30.f, card.getY() + 50.f, 60.f, 60.f, 1.5f);
+        g.setColour (juce::Colours::white);
+        g.fillEllipse (centre.x - 4.f, card.getY() + 76.f, 8.f, 8.f);
+
+        g.setGradientFill (juce::ColourGradient (pal::cyan, centre.x - 210.f, 0.f,
+                                                 pal::mag, centre.x + 210.f, 0.f, false));
+        g.setFont (juce::Font (juce::FontOptions (32.f, juce::Font::bold)));
+        g.drawText ("CORE//SYNTH", card.toNearestInt().withTrimmedTop (132).withHeight (48),
+                    juce::Justification::centred);
+        g.setColour (pal::text);
+        g.setFont (juce::Font (juce::FontOptions (14.f)));
+        g.drawText ("A gravity-driven hybrid synthesizer", card.toNearestInt().withTrimmedTop (190).withHeight (24),
+                    juce::Justification::centred);
+        g.setColour (pal::dim);
+        g.setFont (juce::Font (juce::FontOptions (12.f)));
+        g.drawText ("Created by Edgars Dzenis", card.toNearestInt().withTrimmedTop (224).withHeight (22),
+                    juce::Justification::centred);
+        g.drawText ("VST3  |  Version 1.0.0", card.toNearestInt().withTrimmedTop (250).withHeight (22),
+                    juce::Justification::centred);
+    }
+
+    void resized() override
+    {
+        closeButton.setBounds (getWidth() / 2 - 50, getHeight() / 2 + 125, 100, 30);
+    }
+};
+
 // ------------------------------------------------------------------ look & feel
 struct GravLAF : public juce::LookAndFeel_V4
 {
@@ -361,7 +408,8 @@ private:
     MatrixView matrix;
     WaveView wave;
     juce::Component pages[3];
-    juce::TextButton tabs[3], prevBtn, nextBtn, presetBtn;
+    juce::TextButton tabs[3], prevBtn, nextBtn, presetBtn, aboutBtn;
+    AboutScreen aboutScreen;
     Panel* macroPanel = nullptr;
     int shownPreset = -1;
 

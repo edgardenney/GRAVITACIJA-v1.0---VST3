@@ -97,6 +97,12 @@ GravEditor::GravEditor (GravProc& p)
     }
     tabs[0].setToggleState (true, dontSendNotification);
 
+    aboutBtn.setButtonText ("ABOUT");
+    aboutBtn.onClick = [this] { aboutScreen.setVisible (true); aboutScreen.toFront (true); };
+    aboutScreen.closeButton.onClick = [this] { aboutScreen.setVisible (false); };
+    addAndMakeVisible (aboutBtn);
+    addChildComponent (aboutScreen);
+
     prevBtn.setButtonText ("<");
     nextBtn.setButtonText (">");
     prevBtn.onClick = [this] { proc.setPreset (proc.currentPreset.load() - 1); };
@@ -164,12 +170,18 @@ void GravEditor::paint (Graphics& g)
     }
 
     // logo
+    g.setColour (pal::cyan.withAlpha (0.9f));
+    g.drawEllipse (18.f, 15.f, 30.f, 30.f, 1.4f);
+    g.setColour (pal::mag.withAlpha (0.9f));
+    g.drawEllipse (23.f, 20.f, 20.f, 20.f, 1.4f);
+    g.setColour (Colours::white);
+    g.fillEllipse (30.f, 27.f, 6.f, 6.f);
     g.setGradientFill (ColourGradient (pal::cyan, 20.f, 10.f, pal::mag, 260.f, 44.f, false));
     g.setFont (Font (FontOptions (30.f, Font::bold)));
-    g.drawText (String::fromUTF8 ("GRAVIT\xc4\x80""CIJA"), 20, 10, 300, 40, Justification::centredLeft);
+    g.drawText ("CORE//SYNTH", 60, 10, 260, 40, Justification::centredLeft);
     g.setColour (pal::dim);
     g.setFont (Font (FontOptions (10.f)));
-    g.drawText ("GRAVITY-DRIVEN HYBRID SYNTHESIZER", 22, 46, 300, 12, Justification::centredLeft);
+    g.drawText ("GRAVITY-DRIVEN HYBRID SYNTHESIZER", 62, 46, 300, 12, Justification::centredLeft);
 }
 
 void GravEditor::resized()
@@ -183,6 +195,8 @@ void GravEditor::resized()
     auto tabArea = head.removeFromLeft (330).reduced (0, 14);
     for (int i = 0; i < 3; ++i) tabs[i].setBounds (tabArea.removeFromLeft (108).reduced (2, 0));
     auto presetArea = head.reduced (0, 14);
+    aboutBtn.setBounds (presetArea.removeFromRight (58));
+    presetArea.removeFromRight (6);
     nextBtn.setBounds (presetArea.removeFromRight (32));
     presetArea.removeFromRight (4);
     prevBtn.setBounds (presetArea.removeFromRight (32));
@@ -202,6 +216,7 @@ void GravEditor::resized()
     for (int i = 0; i < 3; ++i) pages[i].setBounds (r);
 
     const int W = r.getWidth(), H = r.getHeight();
+    aboutScreen.setBounds (getLocalBounds());
     auto sound = Rectangle<int> (0, 0, W, H);
     auto cut = [&] (int w) { auto b = sound.removeFromLeft (w); sound.removeFromLeft (8); return b; };
     panels[1]->setBounds (cut (380));   // Osc A
